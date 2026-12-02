@@ -27,6 +27,7 @@ type YAMLConfig struct {
 	Branches       map[string][]string `yaml:"branches"`
 	Instructions   string        `yaml:"instructions"`
 	InstrFile      string        `yaml:"instructions_file"`
+	CodeMode       bool                   `yaml:"code_mode"`
 	DefaultIndex   string                 `yaml:"default_index"`
 	Indexes        map[string]IndexConfig `yaml:"indexes"`
 	Mirrors        []MirrorEntry          `yaml:"mirrors"`
@@ -38,6 +39,16 @@ type IndexConfig struct {
 	Exclude      []string       `yaml:"exclude"`
 	Instructions string         `yaml:"instructions"`
 	InstrFile    string         `yaml:"instructions_file"`
+	CodeMode     *bool          `yaml:"code_mode"`
+}
+
+// ResolvedCodeMode reports whether the index serves code mode by
+// default: its own code_mode if set, otherwise the global one.
+func (c *YAMLConfig) ResolvedCodeMode(idx IndexConfig) bool {
+	if idx.CodeMode != nil {
+		return *idx.CodeMode
+	}
+	return c.CodeMode
 }
 
 // IncludeEntry specifies a repo regex pattern and optional ref regex pattern.

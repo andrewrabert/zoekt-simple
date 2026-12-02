@@ -134,6 +134,7 @@ func main() {
 			Searcher:          streamer,
 			ReposDir:          reposDir,
 			ExtraInstructions: instr,
+			CodeMode:          yamlCfg.ResolvedCodeMode(idxCfg),
 		})
 
 		// Mount MCP at /index/<name>/mcp
@@ -182,7 +183,7 @@ func main() {
 		}
 		targets = append(targets, target)
 
-		slog.Info("configured index", "name", name, "dir", indexDir, "default", name == defaultName)
+		slog.Info("configured index", "name", name, "dir", indexDir, "default", name == defaultName, "code_mode", yamlCfg.ResolvedCodeMode(idxCfg))
 	}
 
 	// Landing page at /index/ listing all indexes.

@@ -21,6 +21,10 @@
 #   Indexed organizations: backend, frontend, data-platform.
 # instructions_file: /path/to/instructions.txt
 
+# Code mode: serve one "run" tool that takes a Starlark script calling search() and get_file(), instead of the two tools, so a client can loop, filter and dedupe on the server and get back only the answer.
+# Per-index code_mode overrides this, and a client can choose per connection with /mcp?codemode=true or /mcp?codemode=false.
+# code_mode: false
+
 # Named indexes — each gets its own shard directory, streamer, web UI, and MCP endpoint.
 # Served at /index/<name>/ (web UI) and /index/<name>/mcp (MCP).
 # The default_index is also served at / and /mcp.
@@ -45,6 +49,7 @@
 #     exclude:
 #       - "github\\.corp\\.example\\.com/team-members/.*"
 #     instructions: "All work repos except team-members org."
+#     code_mode: true                  # serve the run tool on /index/work/mcp
 #
 # Include/exclude semantics:
 #   - include: list of {repo, refs} entries (regex). Repo must match at least one.
