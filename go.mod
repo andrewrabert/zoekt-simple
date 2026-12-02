@@ -8,6 +8,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/sourcegraph/zoekt v0.0.0-20260318140357-034d5a3eb79e
+	go.starlark.net v0.0.0-20261130202016-9e0f10d6a215
 	gopkg.in/yaml.v3 v3.0.1
 )
 

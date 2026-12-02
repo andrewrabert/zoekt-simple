@@ -49,6 +49,28 @@ This lets a client cache results derived from a repository and later check wheth
 
 **get_file** -- Retrieve file contents from the index by hostname, repo, and path.
 
+### Code mode
+
+In code mode the server exposes one tool, **run**, instead of `search` and `get_file`. It takes a [Starlark](https://github.com/google/starlark-go) script (a Python dialect) that calls `search()` and `get_file()` as functions, with the same arguments and results as the tools. The script loops, filters and dedupes on the server, and only the value it assigns to `result` goes back to the model. This saves context when a question needs many searches or file reads, such as reading every file that matches a query and keeping a few lines of each:
+
+```python
+hits = search("sym:handleSearch", output_mode="files")
+result = []
+for hit in hits["results"]:
+    repo, path = hit.split(":", 1)
+    host, name = repo.split("/", 1)
+    text = get_file(host, name, path)
+    result.append({"file": hit, "lines": len(text.splitlines())})
+```
+
+A string `result` is returned as is, and anything else as JSON, followed by any `print()` output. Scripts have no file, network or environment access; they only reach the index through the two functions. Each run is limited to 100 `search`/`get_file` calls, 30 seconds, 10 million Starlark steps and 100,000 bytes of output (longer output is truncated and flagged). Errors return the message with the script line, so the model can fix the script and retry.
+
+Code mode is off by default. Turn it on with `code_mode: true` globally or per index in the config, or per connection with `/mcp?codemode=true` (and off with `?codemode=false`):
+
+```sh
+claude mcp add --transport http zoekt 'http://localhost:8000/mcp?codemode=true'
+```
+
 ## CLI Tools
 
 ```sh

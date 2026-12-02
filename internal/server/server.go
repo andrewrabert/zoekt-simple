@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"strconv"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sourcegraph/zoekt"
@@ -40,11 +41,21 @@ type Config struct {
 
 	// ExtraInstructions is appended to the base MCP instructions.
 	ExtraInstructions string
+
+	// CodeMode serves the run tool instead of search and get_file
+	// to requests that do not choose with ?codemode=.
+	CodeMode bool
 }
+
+// CodeModeParam is the query parameter that chooses the tools of one
+// HTTP request: true for the run tool, false for search and get_file.
+const CodeModeParam = "codemode"
 
 // Server wraps the MCP server and provides HTTP handlers.
 type Server struct {
-	mcp         *mcp.Server
+	tools       *mcp.Server
+	code        *mcp.Server
+	codeMode    bool
 	app         *app
 	httpHandler *mcp.StreamableHTTPHandler
 }
@@ -57,27 +68,47 @@ func New(cfg Config) *Server {
 		tracker:  &TaskTracker{tasks: make(map[string]*Task)},
 	}
 
-	instr := baseInstructions
-	if cfg.ExtraInstructions != "" {
-		instr = instr + "\n\n" + cfg.ExtraInstructions
-	}
-
-	s := mcp.NewServer(
-		&mcp.Implementation{Name: "zoekt", Version: "1.0.0"},
-		&mcp.ServerOptions{Instructions: instr},
-	)
-
-	mcp.AddTool(s, &mcp.Tool{
+	tools := newMCPServer(baseInstructions, cfg.ExtraInstructions)
+	mcp.AddTool(tools, &mcp.Tool{
 		Name:        "search",
 		Description: "Search code in indexed repositories.",
 	}, a.handleSearch)
-
-	mcp.AddTool(s, &mcp.Tool{
+	mcp.AddTool(tools, &mcp.Tool{
 		Name:        "get_file",
 		Description: "Get contents of a specific file.",
 	}, a.handleGetFile)
 
-	return &Server{mcp: s, app: a}
+	code := newMCPServer(codeModeInstructions, cfg.ExtraInstructions)
+	mcp.AddTool(code, &mcp.Tool{
+		Name:        runToolName,
+		Description: runToolDescription(),
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, a.handleRun)
+
+	return &Server{tools: tools, code: code, codeMode: cfg.CodeMode, app: a}
+}
+
+func newMCPServer(instructions, extra string) *mcp.Server {
+	if extra != "" {
+		instructions += "\n\n" + extra
+	}
+	return mcp.NewServer(
+		&mcp.Implementation{Name: "zoekt", Version: "1.0.0"},
+		&mcp.ServerOptions{Instructions: instructions},
+	)
+}
+
+// serverFor returns the MCP server for an HTTP request: ?codemode=true
+// or false wins, and anything else gets the configured default.
+func (s *Server) serverFor(r *http.Request) *mcp.Server {
+	codeMode := s.codeMode
+	if v, err := strconv.ParseBool(r.URL.Query().Get(CodeModeParam)); err == nil {
+		codeMode = v
+	}
+	if codeMode {
+		return s.code
+	}
+	return s.tools
 }
 
 // Tracker returns the task tracker used by the server.
@@ -86,9 +117,14 @@ func (s *Server) Tracker() *TaskTracker { return s.app.tracker }
 // SetQueue sets the index queue on the server's app.
 func (s *Server) SetQueue(q *indexer.Queue) { s.app.queue = q }
 
-// ServeStdio runs the MCP server over stdin/stdout.
+// ServeStdio runs the MCP server over stdin/stdout, with the tools the
+// CodeMode setting chooses.
 func (s *Server) ServeStdio() error {
-	return s.mcp.Run(context.Background(), &mcp.StdioTransport{})
+	srv := s.tools
+	if s.codeMode {
+		srv = s.code
+	}
+	return srv.Run(context.Background(), &mcp.StdioTransport{})
 }
 
 // RegisterHandlers registers MCP and reindex HTTP handlers on the given mux.
@@ -97,7 +133,7 @@ func (s *Server) ServeStdio() error {
 func (s *Server) RegisterHandlers(mux *http.ServeMux) {
 	if s.httpHandler == nil {
 		s.httpHandler = mcp.NewStreamableHTTPHandler(
-			func(r *http.Request) *mcp.Server { return s.mcp },
+			s.serverFor,
 			&mcp.StreamableHTTPOptions{Stateless: true},
 		)
 	}
