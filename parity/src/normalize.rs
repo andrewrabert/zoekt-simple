@@ -53,9 +53,12 @@ static HTML_TIME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[A-Z][a-z]{2} [0-9]{2}, ([0-9]{4}) [0-9]{2}:[0-9]{2}").expect("valid regex")
 });
 
-/// Shard metadata JSON: per-run values and the side's directory masked.
+/// Shard metadata JSON: per-run values and the side's directory masked, and
+/// compared as its parsed value, since Go escapes HTML characters that
+/// serde_json writes as they are.
 pub fn shard_json(bytes: &[u8], side_root: &Path) -> Vec<u8> {
-    mask_root(&json_bytes(bytes), side_root)
+    let masked = mask_root(&json_bytes(bytes), side_root);
+    canonical_json(&masked).unwrap_or(masked)
 }
 
 /// A probe's response body with everything that varies from run to run, or

@@ -1,7 +1,8 @@
-//! JSON as Go's encoding/json writes it, for the metadata inside shards,
-//! which must match Go's byte for byte: serde_json's output with HTML
-//! characters, U+2028 and U+2029 escaped inside strings, and floats in Go's
-//! shortest form.
+//! JSON as Go's encoding/json writes it, for the requests sent to
+//! universal-ctags: a request's encoded length decides whether it fits in
+//! ctags' line buffer, and so which files get symbols, so it must match Go's
+//! byte for byte. That is serde_json's output with HTML characters, U+2028
+//! and U+2029 escaped inside strings, and floats in Go's shortest form.
 
 use std::io;
 

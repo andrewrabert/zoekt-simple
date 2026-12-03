@@ -1,5 +1,5 @@
-//! The JSON of the shard metadata sections, encoded as Go's encoding/json
-//! encodes zoekt.Repository and zoekt.IndexMetadata.
+//! The JSON of the shard metadata sections: Go's zoekt.Repository and
+//! zoekt.IndexMetadata, with Go's field names and null maps and slices.
 
 use std::collections::BTreeMap;
 

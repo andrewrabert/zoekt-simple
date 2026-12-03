@@ -2,7 +2,6 @@
 
 use std::io::{self, BufWriter, Write};
 
-use crate::go_json::GoJsonFormatter;
 use crate::metadata::{ContentCharset, IndexMetadata, ZoektVersion};
 use crate::shard::deltas::SizedDeltas;
 use crate::shard::json::{IndexMetadataJson, RepositoryJson};
@@ -131,15 +130,14 @@ impl ShardBuilder {
         Ok(())
     }
 
-    /// Writes a value as Go's json.Marshal does, as its own section.
+    /// Writes a value as compact JSON, as its own section.
     fn write_json<W: Write, T: serde::Serialize + ?Sized>(
         &self,
         writer: &mut ShardWriter<W>,
         value: &T,
     ) -> Result<SimpleSection, ShardBuildError> {
         let mut blob = Vec::new();
-        let mut serializer = serde_json::Serializer::with_formatter(&mut blob, GoJsonFormatter);
-        value.serialize(&mut serializer)?;
+        serde_json::to_writer(&mut blob, value)?;
         Ok(writer.simple_section(|writer| writer.bytes(&blob))?)
     }
 }
