@@ -8,6 +8,12 @@ license = "Apache-2.0"
 publish = false
 rust-version = "1.90"
 
+[profile.release]
+# Optimize across crates and within each crate as one unit: searches and
+# indexing spend their time in loops that cross crate boundaries.
+lto = "fat"
+codegen-units = 1
+
 [workspace.dependencies]
 zoekt-lang = { path = "crates/zoekt-lang" }
 zoekt-query = { path = "crates/zoekt-query" }
