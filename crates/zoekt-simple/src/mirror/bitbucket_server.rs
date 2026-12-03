@@ -31,6 +31,7 @@ pub struct BitbucketServerArgs {
     #[arg(
         long,
         value_name = "FILE",
+        value_parser = clap::builder::TypedValueParser::map(clap::builder::OsStringValueParser::new(), PathBuf::from),
         default_value = ".bitbucket-credentials",
         help = "file holding BitBucket Server credentials"
     )]

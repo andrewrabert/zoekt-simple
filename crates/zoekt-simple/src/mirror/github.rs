@@ -39,6 +39,7 @@ pub struct GitHubArgs {
     #[arg(
         long,
         value_name = "FILE",
+        value_parser = clap::builder::TypedValueParser::map(clap::builder::OsStringValueParser::new(), PathBuf::from),
         help = "file holding API token. If not set defaults to $HOME/.github-token if present, else uses unauthenticated GitHub client."
     )]
     token: Option<PathBuf>,

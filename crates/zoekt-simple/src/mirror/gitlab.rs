@@ -28,6 +28,7 @@ pub struct GitLabArgs {
     #[arg(
         long,
         value_name = "FILE",
+        value_parser = clap::builder::TypedValueParser::map(clap::builder::OsStringValueParser::new(), PathBuf::from),
         default_value_os_t = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join(".gitlab-token"),
         help = "file holding API token."
     )]

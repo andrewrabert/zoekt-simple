@@ -51,6 +51,7 @@ pub struct GerritArgs {
     #[arg(
         long,
         value_name = "FILE",
+        value_parser = clap::builder::TypedValueParser::map(clap::builder::OsStringValueParser::new(), PathBuf::from),
         help = "path to a file containing http credentials stored like 'user:password'."
     )]
     http_credentials: Option<PathBuf>,

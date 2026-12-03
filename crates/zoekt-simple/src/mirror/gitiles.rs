@@ -97,6 +97,16 @@ pub enum GitilesError {
     Filter(#[from] FilterError),
     #[error(transparent)]
     Clone(#[from] CloneError),
+    /// Go indexes the missing regexp match and panics; the crawl ends here.
+    #[error("{page}: no vcs-git clone link")]
+    NoCloneLink { page: String },
+}
+
+/// The clone URL a CGit repository page links to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloneLink<'page> {
+    Found(&'page str),
+    Missing,
 }
 
 impl GitilesArgs {
@@ -232,11 +242,22 @@ impl HostType {
                 .web_url
                 .parse::<zoekt_index::GoUrl>()
                 .unwrap_or_default();
-            let clone_url = match CgitPage::fetch(http, &web).await {
-                Ok(page) => page.clone_url().map_err(|error| error.to_string()),
-                Err(error) => Err(error.to_string()),
+            let page = match CgitPage::fetch(http, &web).await {
+                Ok(page) => page,
+                Err(error) => {
+                    tracing::warn!(%error, "ignoring cgitCloneURL({})", target.web_url);
+                    continue;
+                }
             };
-            match clone_url {
+            let href = match page.clone_link() {
+                CloneLink::Found(href) => href,
+                CloneLink::Missing => {
+                    return Err(GitilesError::NoCloneLink {
+                        page: target.web_url.clone(),
+                    });
+                }
+            };
+            match href.parse::<zoekt_index::GoUrl>() {
                 Ok(clone_url) => target.clone_url = clone_url.to_string(),
                 Err(error) => {
                     tracing::warn!(%error, "ignoring cgitCloneURL({})", target.web_url);
@@ -282,14 +303,15 @@ impl CgitPage {
             .collect()
     }
 
-    /// The first `vcs-git` link of a repository page. Go indexes the match
-    /// without checking it; a page without one gives the empty URL here.
-    fn clone_url(&self) -> Result<zoekt_index::GoUrl, zoekt_index::GoUrlError> {
-        let href = CGIT_CLONE_URL
+    /// The first `vcs-git` link of a repository page.
+    fn clone_link(&self) -> CloneLink<'_> {
+        match CGIT_CLONE_URL
             .captures(&self.0)
             .and_then(|captures| captures.get(1))
-            .map_or("", |m| m.as_str());
-        href.parse()
+        {
+            Some(href) => CloneLink::Found(href.as_str()),
+            None => CloneLink::Missing,
+        }
     }
 }
 
@@ -302,5 +324,36 @@ impl FromStr for HostType {
             "cgit" => Ok(HostType::Cgit),
             _ => Err(format!("unknown host type {host_type:?}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cgit_clone_link_is_the_first_vcs_git_href() {
+        let page = CgitPage(
+            "<link rel='vcs-git' href='https://a/x.git' title='x'/> <link rel=\"vcs-git\" href=\"git://b/x\"/>".to_owned(),
+        );
+        assert_eq!(page.clone_link(), CloneLink::Found("https://a/x.git"));
+        assert_eq!(
+            CgitPage("<html>none</html>".to_owned()).clone_link(),
+            CloneLink::Missing
+        );
+    }
+
+    #[test]
+    fn cgit_index_lists_repo_entries() {
+        let page = CgitPage(
+            "<td class='sublevel-repo'><a title='x.git' href='/cgit/x.git/'>x</a></td> <td class='sublevel-repo'><a title='y' href='y/'>y</a></td>".to_owned(),
+        );
+        assert_eq!(
+            page.repo_entries(),
+            [
+                ("x.git".to_owned(), "/cgit/x.git/".to_owned()),
+                ("y".to_owned(), "y/".to_owned())
+            ]
+        );
     }
 }
