@@ -578,13 +578,15 @@ fn render(index_runs: &[IndexRun], search_runs: &[SearchRun]) -> String {
             run.after_mb
         );
     }
-    out.push_str("\n## Restarted on the finished index\n\n| server | RSS loaded | RSS after searches | anon after | file after | req/s (16 clients) |\n|---|---|---|---|---|---|\n");
+    out.push_str("\n## Restarted on the finished index\n\n| server | RSS loaded | anon loaded | file loaded | RSS after searches | anon after | file after | req/s (16 clients) |\n|---|---|---|---|---|---|---|---|\n");
     for run in search_runs {
         let _ = writeln!(
             out,
-            "| {} | {} MB | {} MB | {} MB | {} MB | {:.1} |",
+            "| {} | {} MB | {} MB | {} MB | {} MB | {} MB | {} MB | {:.1} |",
             run.label,
             run.loaded.rss_mb,
+            run.loaded.anon_mb,
+            run.loaded.file_mb,
             run.after.rss_mb,
             run.after.anon_mb,
             run.after.file_mb,
