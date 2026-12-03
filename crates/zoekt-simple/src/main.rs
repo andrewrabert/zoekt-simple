@@ -11,6 +11,12 @@ use zoekt_simple::search::SearchError;
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+/// jemalloc's built-in options (its malloc_conf): a background thread
+/// returns pages freed for a second, keeping indexing and search memory
+/// down without slowing searches. `_RJEM_MALLOC_CONF` still overrides them.
+#[unsafe(export_name = "_rjem_malloc_conf")]
+static MALLOC_CONF: &[u8; 60] = b"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0\0";
+
 #[derive(Debug, clap::Parser)]
 #[command(name = "zoekt-simple")]
 struct Cli {
