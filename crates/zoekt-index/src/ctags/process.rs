@@ -7,14 +7,11 @@ use std::io::{self, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde::Serialize;
-
 use crate::ctags::CtagsError;
 use crate::ctags::command::UniversalCtags;
 use crate::ctags::protocol::{ErrorSeverity, Reply, ReplyLine, ReplyLines, Request, Response};
 use crate::ctags::tag::Tag;
 use crate::file_match::FileName;
-use crate::go_json::GoJsonFormatter;
 
 /// --pattern-length-limit (go-ctags' default of 255).
 const PATTERN_LENGTH_LIMIT: usize = 255;
@@ -348,9 +345,7 @@ impl CtagsProcess {
     /// fit in ctags' line buffer is not sent.
     fn post(&mut self, request: &Request<'_>, content: &[u8]) -> Result<Posted, CtagsError> {
         let mut body = Vec::new();
-        let mut serializer = serde_json::Serializer::with_formatter(&mut body, GoJsonFormatter);
-        request
-            .serialize(&mut serializer)
+        serde_json::to_writer(&mut body, request)
             .map_err(|error| CtagsError::Write(io::Error::other(error)))?;
         body.push(b'\n');
         if body.len() > CTAGS_LINE_BUFFER_SIZE - 1 {

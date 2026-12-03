@@ -236,3 +236,20 @@ impl<R: BufRead> ReplyLines<R> {
         self.max_len = MAX_LINE_SIZE;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// HTML characters are written raw, so a name of them still fits in
+    /// ctags' line buffer (Go's escaping made this request about 1250 bytes).
+    #[test]
+    fn writes_html_characters_raw() {
+        let name = format!("{}.go", "&".repeat(200));
+        let line = serde_json::to_string(&Request::generate_tags(&name, 7)).expect("encodes");
+        assert_eq!(
+            line,
+            format!(r#"{{"command":"generate-tags","filename":"{name}","size":7}}"#)
+        );
+    }
+}
