@@ -677,3 +677,85 @@ impl FromStr for RepoNameFormat {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn credentials(name: &str, secret: &str) -> GerritCredentials {
+        GerritCredentials {
+            name: name.to_owned(),
+            secret: secret.to_owned(),
+        }
+    }
+
+    fn fields(header: &str) -> HashMap<String, String> {
+        header
+            .strip_prefix("Digest ")
+            .expect("digest header")
+            .split(", ")
+            .map(|field| {
+                let (key, value) = field.split_once('=').expect("key=value");
+                (key.to_owned(), value.trim_matches('"').to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn digest_answers_the_challenge() {
+        let header = credentials("bob", "s3cret")
+            .digest(
+                r#"Digest realm="Gerrit Code Review", nonce="n0nce", qop="auth""#,
+                "GET",
+                "/a/accounts/self",
+            )
+            .expect("answers");
+        let got = fields(&header);
+        assert_eq!(got["username"], "bob");
+        assert_eq!(got["realm"], "Gerrit Code Review");
+        assert_eq!(got["uri"], "/a/accounts/self");
+        assert_eq!(got["nc"], "00000001");
+        assert_eq!(got["qop"], "auth");
+        assert_eq!(got["cnonce"].len(), 16);
+        let md5 = |text: String| format!("{:x}", md5::Md5::digest(text.as_bytes()));
+        let ha1 = md5("bob:Gerrit Code Review:s3cret".to_owned());
+        let ha2 = md5("GET:/a/accounts/self".to_owned());
+        let want = md5(format!("{ha1}:n0nce:00000001:{}:auth:{ha2}", got["cnonce"]));
+        assert_eq!(got["response"], want);
+    }
+
+    #[test]
+    fn digest_rejects_other_challenges() {
+        let creds = credentials("bob", "pw");
+        assert!(matches!(
+            creds.digest("", "GET", "/"),
+            Err(DigestError::HeaderMissing)
+        ));
+        assert!(matches!(
+            creds.digest("Digest", "GET", "/"),
+            Err(DigestError::HeaderInvalid)
+        ));
+        assert!(matches!(
+            creds.digest("Basic realm=x", "GET", "/"),
+            Err(DigestError::NotDigest)
+        ));
+        assert!(matches!(
+            creds.digest("Digest realm=x, algorithm=SHA-256", "GET", "/"),
+            Err(DigestError::Algorithm(algorithm)) if algorithm == "SHA-256"
+        ));
+        assert!(
+            creds
+                .digest("Digest realm=x, algorithm=MD5", "GET", "/")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn cookie_sanitizes_like_go() {
+        assert_eq!(credentials("o", "abc").cookie(), "o=abc");
+        assert_eq!(credentials("o\nx", "a;b\"c\\d").cookie(), "o-x=abcd");
+        assert_eq!(credentials("o", "a b").cookie(), "o=\"a b\"");
+        assert_eq!(credentials("o", "a,b").cookie(), "o=\"a,b\"");
+        assert_eq!(credentials("o", "é\u{7f}x").cookie(), "o=x");
+    }
+}

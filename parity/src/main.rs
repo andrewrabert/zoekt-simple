@@ -42,10 +42,18 @@ struct Args {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    // Fixture submodules are added by path, which git requires to be absolute.
+    let out = match std::path::absolute(&args.out) {
+        Ok(out) => out,
+        Err(err) => {
+            eprintln!("parity: {}: {err}", args.out.display());
+            return ExitCode::FAILURE;
+        }
+    };
     let plan = run::Plan {
         left: run::Side::new("left", &args.left),
         right: run::Side::new("right", &args.right),
-        out: args.out,
+        out,
         real: match args.real {
             Some(path) => fixtures::RealRepo::Source(path),
             None => fixtures::RealRepo::Skipped,

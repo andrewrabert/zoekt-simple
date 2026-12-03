@@ -439,3 +439,22 @@ impl fmt::Display for Shard {
         write!(f, "shard({})", self.file.name().display())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doc_set_marks_inserted_docs() {
+        let mut set = DocSet::default();
+        assert_eq!(set.liveness(DocId(3)), DocLiveness::Live);
+        set.insert(DocId(3), 130);
+        set.insert(DocId(129), 130);
+        assert_eq!(set.0.len(), 3);
+        assert_eq!(set.liveness(DocId(3)), DocLiveness::Tombstoned);
+        assert_eq!(set.liveness(DocId(129)), DocLiveness::Tombstoned);
+        assert_eq!(set.liveness(DocId(4)), DocLiveness::Live);
+        assert_eq!(set.liveness(DocId(64 + 3)), DocLiveness::Live);
+        assert_eq!(set.liveness(DocId(1000)), DocLiveness::Live);
+    }
+}

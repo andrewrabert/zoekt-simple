@@ -290,3 +290,18 @@ impl From<Xid> for ShardId {
 fn random_u64() -> u64 {
     RandomState::new().hash_one(std::time::SystemTime::now())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_tombstones_match_exact_utf8_names() {
+        let tombstones = FileTombstones(HashSet::from(["a/b.go".to_owned()]));
+        assert!(!tombstones.is_empty());
+        assert_eq!(tombstones.check(b"a/b.go"), FileLiveness::Tombstoned);
+        assert_eq!(tombstones.check(b"a/B.go"), FileLiveness::Live);
+        assert_eq!(tombstones.check(b"a/b.go\xff"), FileLiveness::Live);
+        assert!(FileTombstones::default().is_empty());
+    }
+}

@@ -140,6 +140,79 @@ struct GitLabClient {
     http: reqwest::Client,
     base: zoekt_index::GoUrl,
     token: Secret,
+    limiter: std::sync::Arc<std::sync::Mutex<RateLimiter>>,
+}
+
+/// go-gitlab's request limiter: unlimited until the first response, then
+/// configured once from its RateLimit-Limit header.
+#[derive(Debug)]
+enum RateLimiter {
+    Unconfigured,
+    Unlimited,
+    Limited(TokenBucket),
+}
+
+/// golang.org/x/time/rate.Limiter: `rate` tokens a second, holding at most
+/// `burst`; a request takes a token, waiting for it when the bucket is in
+/// debt.
+#[derive(Debug)]
+struct TokenBucket {
+    rate: f64,
+    burst: f64,
+    tokens: f64,
+    last: std::time::Instant,
+}
+
+impl TokenBucket {
+    /// rate.NewLimiter: the bucket starts full.
+    fn new(rate: f64, burst: f64, now: std::time::Instant) -> TokenBucket {
+        TokenBucket {
+            rate,
+            burst,
+            tokens: burst,
+            last: now,
+        }
+    }
+
+    /// Limiter.Wait's reservation: take a token now and return how long to
+    /// wait before using it.
+    fn reserve(&mut self, now: std::time::Instant) -> std::time::Duration {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * self.rate).min(self.burst);
+        self.last = now;
+        self.tokens -= 1.0;
+        if self.tokens >= 0.0 {
+            return std::time::Duration::ZERO;
+        }
+        std::time::Duration::from_secs_f64(-self.tokens / self.rate)
+    }
+}
+
+impl RateLimiter {
+    /// go-gitlab configureLimiter: requests a minute from RateLimit-Limit,
+    /// two thirds as the rate and a third (at least one) as the burst.
+    fn from_headers(headers: &reqwest::header::HeaderMap, now: std::time::Instant) -> RateLimiter {
+        let per_minute = headers
+            .get("RateLimit-Limit")
+            .and_then(|value| value.to_str().ok())
+            // A value Go's strconv.ParseFloat rejects leaves the limit at 0.
+            .and_then(|text| text.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if per_minute.is_nan() || per_minute <= 0.0 {
+            return RateLimiter::Unlimited;
+        }
+        let per_second = per_minute / 60.0;
+        let burst = ((per_second * 0.33) as i64).max(1) as f64;
+        RateLimiter::Limited(TokenBucket::new(per_second * 0.66, burst, now))
+    }
+
+    /// The wait before the next request (Limiter.Wait).
+    fn reserve(&mut self, now: std::time::Instant) -> std::time::Duration {
+        match self {
+            RateLimiter::Limited(bucket) => bucket.reserve(now),
+            RateLimiter::Unconfigured | RateLimiter::Unlimited => std::time::Duration::ZERO,
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -279,6 +352,7 @@ impl GitLabClient {
             parsed.with_path(path)
         };
         GitLabClient {
+            limiter: std::sync::Arc::new(std::sync::Mutex::new(RateLimiter::Unconfigured)),
             http: reqwest::Client::new(),
             base,
             token,
@@ -353,6 +427,38 @@ impl GitLabClient {
     /// 5xx other than 501, or a failure to connect, with its backoff between
     /// attempts. The last response or error is returned.
     async fn send_with_retries(&self, url: &str) -> Result<reqwest::Response, reqwest::Error> {
+        let wait = self.limiter().reserve(std::time::Instant::now());
+        tokio::time::sleep(wait).await;
+        let sent = self.send_attempts(url).await;
+        if let Ok(response) = &sent {
+            self.configure_limiter(response.headers()).await;
+        }
+        sent
+    }
+
+    fn limiter(&self) -> std::sync::MutexGuard<'_, RateLimiter> {
+        self.limiter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// go-gitlab configureLimiterOnce: the first response configures the
+    /// limiter, which then counts that request.
+    async fn configure_limiter(&self, headers: &reqwest::header::HeaderMap) {
+        let wait = {
+            let mut limiter = self.limiter();
+            if !matches!(*limiter, RateLimiter::Unconfigured) {
+                return;
+            }
+            let now = std::time::Instant::now();
+            *limiter = RateLimiter::from_headers(headers, now);
+            limiter.reserve(now)
+        };
+        tokio::time::sleep(wait).await;
+    }
+
+    /// One retryablehttp call: the attempts and backoff after the limiter.
+    async fn send_attempts(&self, url: &str) -> Result<reqwest::Response, reqwest::Error> {
         let mut attempt: u32 = 0;
         loop {
             let sent = self
@@ -529,5 +635,142 @@ impl From<&GitLabArgs> for ProjectQuery {
                 .last_activity_after
                 .map_or(ActivityCutoff::Any, ActivityCutoff::After),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn limit(value: &str) -> reqwest::header::HeaderMap {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("RateLimit-Limit", value.parse().expect("header value"));
+        headers
+    }
+
+    #[test]
+    fn retries_rate_limits_and_server_errors() {
+        use reqwest::StatusCode;
+        for status in [
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert_eq!(Retry::after_status(status), Retry::Again, "{status}");
+        }
+        for status in [
+            StatusCode::OK,
+            StatusCode::NOT_FOUND,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::NOT_IMPLEMENTED,
+        ] {
+            assert_eq!(Retry::after_status(status), Retry::Stop, "{status}");
+        }
+    }
+
+    #[test]
+    fn rate_limit_backoff_doubles_without_reset() {
+        let headers = reqwest::header::HeaderMap::new();
+        for (attempt, base) in [(0, 100), (1, 200), (3, 800)] {
+            let wait = rate_limit_backoff(attempt, &headers);
+            assert!(wait >= Duration::from_millis(base), "{attempt}: {wait:?}");
+            assert!(
+                wait <= Duration::from_millis(base + 300),
+                "{attempt}: {wait:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rate_limit_backoff_waits_for_reset() {
+        let reset = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after epoch")
+            .as_secs()
+            + 3;
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            "RateLimit-Reset",
+            reset.to_string().parse().expect("header value"),
+        );
+        let wait = rate_limit_backoff(0, &headers);
+        assert!(
+            wait > Duration::from_secs(1) && wait <= Duration::from_millis(3300),
+            "{wait:?}"
+        );
+        headers.insert("RateLimit-Reset", "1".parse().expect("header value"));
+        let wait = rate_limit_backoff(4, &headers);
+        assert!(
+            wait >= Duration::from_millis(100) && wait <= Duration::from_millis(400),
+            "{wait:?}"
+        );
+    }
+
+    #[test]
+    fn service_backoff_grows_linearly() {
+        for attempt in 0..3 {
+            let wait = service_backoff(attempt);
+            assert!(
+                wait >= Duration::from_millis(700) * (attempt + 1),
+                "{wait:?}"
+            );
+            assert!(
+                wait <= Duration::from_millis(900) * (attempt + 1),
+                "{wait:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn limiter_is_configured_from_rate_limit_limit() {
+        let now = Instant::now();
+        let RateLimiter::Limited(bucket) = RateLimiter::from_headers(&limit("120"), now) else {
+            panic!("limited");
+        };
+        assert!((bucket.rate - 1.32).abs() < 1e-9);
+        assert_eq!(bucket.burst, 1.0);
+        let RateLimiter::Limited(bucket) = RateLimiter::from_headers(&limit("600"), now) else {
+            panic!("limited");
+        };
+        assert_eq!(bucket.burst, 3.0);
+        for value in ["0", "-5", "abc", "NaN"] {
+            assert!(
+                matches!(
+                    RateLimiter::from_headers(&limit(value), now),
+                    RateLimiter::Unlimited
+                ),
+                "{value}"
+            );
+        }
+        assert!(matches!(
+            RateLimiter::from_headers(&reqwest::header::HeaderMap::new(), now),
+            RateLimiter::Unlimited
+        ));
+    }
+
+    #[test]
+    fn token_bucket_paces_requests() {
+        let now = Instant::now();
+        let mut limiter = RateLimiter::from_headers(&limit("120"), now);
+        assert_eq!(limiter.reserve(now), Duration::ZERO);
+        let wait = limiter.reserve(now);
+        assert!((wait.as_secs_f64() - 1.0 / 1.32).abs() < 1e-6, "{wait:?}");
+        // A second reservation in debt waits for both tokens.
+        let wait = limiter.reserve(now);
+        assert!((wait.as_secs_f64() - 2.0 / 1.32).abs() < 1e-6, "{wait:?}");
+        // Refilled after enough idle time, but never past the burst.
+        let later = now + Duration::from_secs(60);
+        assert_eq!(limiter.reserve(later), Duration::ZERO);
+        assert!(limiter.reserve(later) > Duration::ZERO);
+    }
+
+    #[test]
+    fn unconfigured_limiter_never_waits() {
+        let now = Instant::now();
+        assert_eq!(RateLimiter::Unconfigured.reserve(now), Duration::ZERO);
+        assert_eq!(RateLimiter::Unlimited.reserve(now), Duration::ZERO);
     }
 }

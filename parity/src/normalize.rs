@@ -108,14 +108,6 @@ fn mcp_payload(body: &[u8]) -> Option<Vec<u8>> {
     {
         result.remove("isError");
     }
-    // Go's SDK adds caching hints to list results; rmcp has no such fields.
-    if let Some(result) = value
-        .get_mut("result")
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        result.remove("cacheScope");
-        result.remove("ttlMs");
-    }
     // Error text need not match Go's, only that it is an error.
     let is_tool_error = value.pointer("/result/isError") == Some(&serde_json::Value::Bool(true));
     if let Some(message) = value.pointer_mut("/error/message") {

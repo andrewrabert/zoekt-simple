@@ -14,6 +14,7 @@ use crate::instructions::McpInstructions;
 use crate::repos_dir::ReposDir;
 use crate::tasks::{TaskId, TaskLookup, TaskTracker};
 
+pub(crate) mod cache_hints;
 pub(crate) mod mcp;
 pub(crate) mod rest;
 pub(crate) mod search_tool;
@@ -62,7 +63,12 @@ impl IndexApi {
     /// ServeMux falls through to its "/" pattern.
     pub(crate) fn router(&self, web: Router) -> Router {
         Router::new()
-            .nest_service("/mcp", self.mcp.service())
+            .nest_service(
+                "/mcp",
+                tower::ServiceBuilder::new()
+                    .layer(axum::middleware::from_fn(cache_hints::go_cache_hints))
+                    .service(self.mcp.service()),
+            )
             .route(
                 "/api/reindex",
                 post(Self::post_reindex).fallback_service(web.clone()),

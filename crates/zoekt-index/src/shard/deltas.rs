@@ -133,3 +133,55 @@ impl AsRef<[u8]> for SizedDeltas {
         &self.0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_u32() {
+        let values = [0, 5, 5, 300, 70_000, u32::MAX];
+        let encoded = SizedDeltas::from(&values[..]);
+        assert_eq!(SizedDeltas::count(&encoded.0), 6);
+        assert_eq!(SizedDeltas::decode(&encoded.0).expect("decodes"), values);
+    }
+
+    #[test]
+    fn decodes_u16_with_wrapping_sums() {
+        // count 3, deltas 1, 0, 65535 (wraps 1 + 65535 to 0).
+        let encoded = [3, 1, 0, 0xff, 0xff, 0x03];
+        assert_eq!(
+            SizedDeltas::decode_u16(&encoded).expect("decodes"),
+            [1, 1, 0]
+        );
+    }
+
+    #[test]
+    fn empty_list() {
+        let encoded = SizedDeltas::from(&[0_u32; 0][..]);
+        assert_eq!(encoded.0, [0]);
+        assert!(SizedDeltas::decode(&encoded.0).expect("decodes").is_empty());
+        assert!(
+            SizedDeltas::decode_u16(&encoded.0)
+                .expect("decodes")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn rejects_truncated_varints() {
+        assert_eq!(SizedDeltas::decode(&[2, 0x80]), Err(CorruptVarint));
+        assert_eq!(SizedDeltas::decode_u16(&[2, 0x80]), Err(CorruptVarint));
+    }
+
+    #[test]
+    fn uvarint_matches_go() {
+        assert_eq!(SizedDeltas::uvarint(&[]), (0, 0));
+        assert_eq!(SizedDeltas::uvarint(&[0xac, 0x02]), (300, 2));
+        let max = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+        assert_eq!(SizedDeltas::uvarint(&max), (u64::MAX, 10));
+        let overflow = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02];
+        assert_eq!(SizedDeltas::uvarint(&overflow), (0, -10));
+        assert_eq!(SizedDeltas::uvarint(&[0x80; 11]), (0, -11));
+    }
+}

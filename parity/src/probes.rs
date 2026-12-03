@@ -219,6 +219,7 @@ pub fn all() -> Vec<Probe> {
             r#"{"q":"func","opts":{"maxdocdisplaycount":2,"chunkmatches":true}}"#,
         ),
         ("repeated-key", r#"{"Q":"zzznotfound","q":"func"}"#),
+        ("repeated-key-reversed", r#"{"q":"zzznotfound","Q":"func"}"#),
         ("null-fields", r#"{"Q":"func","Opts":null,"RepoIDs":null}"#),
         ("trailing-data", r#"{"Q":"func"} trailing"#),
     ] {
