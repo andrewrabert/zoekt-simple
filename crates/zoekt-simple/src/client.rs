@@ -64,7 +64,7 @@ impl ServerClient {
                 "NumContextLines": context_lines,
             },
         });
-        let reply: zoekt_http::SearchReply = self.post_json("/api/search", &body).await?;
+        let reply: zoekt_http::SearchReply<'static> = self.post_json("/api/search", &body).await?;
         Ok(zoekt_index::SearchResult::try_from(reply.result)?)
     }
 

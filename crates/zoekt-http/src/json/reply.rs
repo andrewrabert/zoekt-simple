@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use zoekt_index::{
@@ -13,8 +14,8 @@ use zoekt_index::{
 /// The /api/search reply (Go jsonSearchReply).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct SearchReply {
-    pub result: SearchResultJson,
+pub struct SearchReply<'a> {
+    pub result: SearchResultJson<'a>,
 }
 
 /// The /api/list reply (Go jsonListReply).
@@ -31,20 +32,23 @@ pub(crate) struct ErrorReply {
     pub(crate) error: String,
 }
 
-/// A Go []byte on the wire: standard padded base64.
+/// A Go []byte on the wire: standard padded base64. Borrowed when written
+/// from a search result, owned when read from a reply.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
-pub struct Base64Bytes(#[serde(with = "serde_with::As::<serde_with::base64::Base64>")] pub Vec<u8>);
+pub struct Base64Bytes<'a>(
+    #[serde(with = "serde_with::As::<serde_with::base64::Base64>")] pub Cow<'a, [u8]>,
+);
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct SearchResultJson {
+pub struct SearchResultJson<'a> {
     #[serde(flatten)]
     pub stats: StatsJson,
-    pub files: Option<Vec<FileMatchJson>>,
+    pub files: Option<Vec<FileMatchJson<'a>>>,
     #[serde(rename = "RepoURLs")]
-    pub repo_urls: Option<BTreeMap<String, String>>,
-    pub line_fragments: Option<BTreeMap<String, String>>,
+    pub repo_urls: Option<BTreeMap<Cow<'a, str>, Cow<'a, str>>>,
+    pub line_fragments: Option<BTreeMap<Cow<'a, str>, Cow<'a, str>>>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -75,27 +79,27 @@ pub struct StatsJson {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct FileMatchJson {
-    pub file_name: String,
-    pub repository: String,
+pub struct FileMatchJson<'a> {
+    pub file_name: Cow<'a, str>,
+    pub repository: Cow<'a, str>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub sub_repository_name: Option<String>,
+    pub sub_repository_name: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub sub_repository_path: Option<String>,
+    pub sub_repository_path: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub version: Option<String>,
-    pub language: String,
+    pub version: Option<Cow<'a, str>>,
+    pub language: Cow<'a, str>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub debug: Option<String>,
+    pub debug: Option<Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub branches: Option<Vec<String>>,
+    pub branches: Option<Vec<Cow<'a, str>>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub line_matches: Option<Vec<LineMatchJson>>,
+    pub line_matches: Option<Vec<LineMatchJson<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub chunk_matches: Option<Vec<ChunkMatchJson>>,
+    pub chunk_matches: Option<Vec<ChunkMatchJson<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub content: Option<Base64Bytes>,
-    pub checksum: Base64Bytes,
+    pub content: Option<Base64Bytes<'a>>,
+    pub checksum: Base64Bytes<'a>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub score: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -110,44 +114,44 @@ pub struct FileMatchJson {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct LineMatchJson {
-    pub line: Base64Bytes,
+pub struct LineMatchJson<'a> {
+    pub line: Base64Bytes<'a>,
     pub line_start: u32,
     pub line_end: u32,
     pub line_number: u32,
-    pub before: Option<Base64Bytes>,
-    pub after: Option<Base64Bytes>,
+    pub before: Option<Base64Bytes<'a>>,
+    pub after: Option<Base64Bytes<'a>>,
     pub file_name: bool,
     pub score: f64,
-    pub debug_score: String,
-    pub line_fragments: Option<Vec<LineFragmentMatchJson>>,
+    pub debug_score: Cow<'a, str>,
+    pub line_fragments: Option<Vec<LineFragmentMatchJson<'a>>>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct LineFragmentMatchJson {
+pub struct LineFragmentMatchJson<'a> {
     pub line_offset: u32,
     pub offset: u32,
     pub match_length: u32,
-    pub symbol_info: Option<SymbolJson>,
+    pub symbol_info: Option<SymbolJson<'a>>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct SymbolJson {
-    pub sym: String,
-    pub kind: String,
-    pub parent: String,
-    pub parent_kind: String,
+pub struct SymbolJson<'a> {
+    pub sym: Cow<'a, str>,
+    pub kind: Cow<'a, str>,
+    pub parent: Cow<'a, str>,
+    pub parent_kind: Cow<'a, str>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct ChunkMatchJson {
-    pub debug_score: String,
-    pub content: Option<Base64Bytes>,
+pub struct ChunkMatchJson<'a> {
+    pub debug_score: Cow<'a, str>,
+    pub content: Option<Base64Bytes<'a>>,
     pub ranges: Option<Vec<RangeJson>>,
-    pub symbol_info: Option<Vec<Option<SymbolJson>>>,
+    pub symbol_info: Option<Vec<Option<SymbolJson<'a>>>>,
     pub file_name: bool,
     pub content_start: LocationJson,
     pub score: f64,
@@ -290,8 +294,8 @@ pub enum ReplyError {
     Checksum(usize),
 }
 
-impl From<&SearchResult> for SearchResultJson {
-    fn from(result: &SearchResult) -> SearchResultJson {
+impl<'a> From<&'a SearchResult> for SearchResultJson<'a> {
+    fn from(result: &'a SearchResult) -> SearchResultJson<'a> {
         SearchResultJson {
             stats: (&result.stats).into(),
             files: Some(result.files.iter().map(FileMatchJson::from).collect())
@@ -300,14 +304,14 @@ impl From<&SearchResult> for SearchResultJson {
                 result
                     .repo_urls
                     .iter()
-                    .map(|(repo, template)| (repo.0.clone(), template.0.clone()))
+                    .map(|(repo, template)| (Cow::from(&repo.0), Cow::from(&template.0)))
                     .collect(),
             ),
             line_fragments: Some(
                 result
                     .line_fragments
                     .iter()
-                    .map(|(repo, template)| (repo.0.clone(), template.0.clone()))
+                    .map(|(repo, template)| (Cow::from(&repo.0), Cow::from(&template.0)))
                     .collect(),
             ),
         }
@@ -342,14 +346,16 @@ impl From<&Stats> for StatsJson {
     }
 }
 
-impl From<&FileMatch> for FileMatchJson {
-    fn from(file: &FileMatch) -> FileMatchJson {
+/// Borrowed text, or None when empty (Go's omitempty).
+fn non_empty(text: &str) -> Option<Cow<'_, str>> {
+    (!text.is_empty()).then_some(Cow::Borrowed(text))
+}
+
+impl<'a> From<&'a FileMatch> for FileMatchJson<'a> {
+    fn from(file: &'a FileMatch) -> FileMatchJson<'a> {
         let (sub_repository_name, sub_repository_path) = match &file.sub_repository {
             SubRepository::Root => (None, None),
-            SubRepository::Sub { name, path } => (
-                Some(name.0.clone()).filter(|text: &String| !text.is_empty()),
-                Some(path.0.clone()).filter(|text: &String| !text.is_empty()),
-            ),
+            SubRepository::Sub { name, path } => (non_empty(&name.0), non_empty(&path.0)),
         };
         let (line_matches, chunk_matches) = match &file.matches {
             Matches::Lines(lines) => (
@@ -364,22 +370,23 @@ impl From<&FileMatch> for FileMatchJson {
             ),
         };
         FileMatchJson {
-            file_name: file.file_name.to_string(),
-            repository: file.repository.0.clone(),
+            file_name: match std::str::from_utf8(file.file_name.as_bytes()) {
+                Ok(text) => Cow::Borrowed(text),
+                Err(_) => Cow::Owned(file.file_name.to_string()),
+            },
+            repository: Cow::Borrowed(&file.repository.0),
             sub_repository_name,
             sub_repository_path,
             version: match &file.version {
                 FileVersion::Unbranched => None,
-                FileVersion::Commit(commit) => {
-                    Some(commit.0.clone()).filter(|text: &String| !text.is_empty())
-                }
+                FileVersion::Commit(commit) => non_empty(&commit.0),
             },
-            language: file.language.clone(),
-            debug: Some(file.debug.clone()).filter(|text: &String| !text.is_empty()),
+            language: Cow::Borrowed(&file.language),
+            debug: non_empty(&file.debug),
             branches: Some(
                 file.branches
                     .iter()
-                    .map(|branch| branch.0.clone())
+                    .map(|branch| Cow::Borrowed(branch.0.as_str()))
                     .collect(),
             )
             .filter(|items: &Vec<_>| !items.is_empty()),
@@ -388,10 +395,10 @@ impl From<&FileMatch> for FileMatchJson {
             content: match &file.content {
                 FileContent::Omitted => None,
                 FileContent::Whole(content) => {
-                    (!content.is_empty()).then(|| Base64Bytes(content.clone()))
+                    (!content.is_empty()).then(|| Base64Bytes(Cow::Borrowed(content)))
                 }
             },
-            checksum: Base64Bytes(file.checksum.0.to_vec()),
+            checksum: Base64Bytes(Cow::Borrowed(&file.checksum.0)),
             score: (file.score != 0.0).then_some(file.score),
             repository_priority: (file.repository_priority != 0.0)
                 .then_some(file.repository_priority),
@@ -400,14 +407,14 @@ impl From<&FileMatch> for FileMatchJson {
     }
 }
 
-impl From<&LineMatch> for LineMatchJson {
-    fn from(line: &LineMatch) -> LineMatchJson {
-        let context = |lines: &SurroundingLines| match lines {
+impl<'a> From<&'a LineMatch> for LineMatchJson<'a> {
+    fn from(line: &'a LineMatch) -> LineMatchJson<'a> {
+        let context = |lines: &'a SurroundingLines| match lines {
             SurroundingLines::Absent => None,
-            SurroundingLines::Lines(bytes) => Some(Base64Bytes(bytes.clone())),
+            SurroundingLines::Lines(bytes) => Some(Base64Bytes(Cow::Borrowed(bytes))),
         };
         LineMatchJson {
-            line: Base64Bytes(line.line.clone()),
+            line: Base64Bytes(Cow::Borrowed(&line.line)),
             line_start: line.line_start.0,
             line_end: line.line_end.0,
             line_number: line.line_number.0,
@@ -415,7 +422,7 @@ impl From<&LineMatch> for LineMatchJson {
             after: context(&line.after),
             file_name: line.file_name == MatchSite::FileName,
             score: line.score,
-            debug_score: line.debug_score.clone(),
+            debug_score: Cow::Borrowed(&line.debug_score),
             line_fragments: Some(
                 line.line_fragments
                     .iter()
@@ -427,8 +434,8 @@ impl From<&LineMatch> for LineMatchJson {
     }
 }
 
-impl From<&LineFragmentMatch> for LineFragmentMatchJson {
-    fn from(fragment: &LineFragmentMatch) -> LineFragmentMatchJson {
+impl<'a> From<&'a LineFragmentMatch> for LineFragmentMatchJson<'a> {
+    fn from(fragment: &'a LineFragmentMatch) -> LineFragmentMatchJson<'a> {
         LineFragmentMatchJson {
             line_offset: fragment.line_offset.0,
             offset: fragment.offset.0,
@@ -441,24 +448,24 @@ impl From<&LineFragmentMatch> for LineFragmentMatchJson {
     }
 }
 
-impl From<&Symbol> for SymbolJson {
-    fn from(symbol: &Symbol) -> SymbolJson {
+impl<'a> From<&'a Symbol> for SymbolJson<'a> {
+    fn from(symbol: &'a Symbol) -> SymbolJson<'a> {
         SymbolJson {
-            sym: symbol.sym.clone(),
-            kind: symbol.kind.clone(),
-            parent: symbol.parent.clone(),
-            parent_kind: symbol.parent_kind.clone(),
+            sym: Cow::Borrowed(&symbol.sym),
+            kind: Cow::Borrowed(&symbol.kind),
+            parent: Cow::Borrowed(&symbol.parent),
+            parent_kind: Cow::Borrowed(&symbol.parent_kind),
         }
     }
 }
 
-impl From<&ChunkMatch> for ChunkMatchJson {
-    fn from(chunk: &ChunkMatch) -> ChunkMatchJson {
+impl<'a> From<&'a ChunkMatch> for ChunkMatchJson<'a> {
+    fn from(chunk: &'a ChunkMatch) -> ChunkMatchJson<'a> {
         ChunkMatchJson {
-            debug_score: chunk.debug_score.clone(),
+            debug_score: Cow::Borrowed(&chunk.debug_score),
             content: match &chunk.content {
                 ChunkContent::Absent => None,
-                ChunkContent::Bytes(bytes) => Some(Base64Bytes(bytes.clone())),
+                ChunkContent::Bytes(bytes) => Some(Base64Bytes(Cow::Borrowed(bytes))),
             },
             ranges: Some(chunk.ranges.iter().map(RangeJson::from).collect())
                 .filter(|items: &Vec<_>| !items.is_empty()),
@@ -671,10 +678,10 @@ impl From<&MinimalRepoListEntry> for MinimalRepoListEntryJson {
     }
 }
 
-impl TryFrom<SearchResultJson> for SearchResult {
+impl TryFrom<SearchResultJson<'_>> for SearchResult {
     type Error = ReplyError;
 
-    fn try_from(json: SearchResultJson) -> Result<SearchResult, ReplyError> {
+    fn try_from(json: SearchResultJson<'_>) -> Result<SearchResult, ReplyError> {
         Ok(SearchResult {
             stats: json.stats.try_into()?,
             files: json
@@ -687,13 +694,23 @@ impl TryFrom<SearchResultJson> for SearchResult {
                 .repo_urls
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(repo, template)| (RepoName(repo), zoekt_index::FileUrlTemplate(template)))
+                .map(|(repo, template)| {
+                    (
+                        RepoName(repo.into_owned()),
+                        zoekt_index::FileUrlTemplate(template.into_owned()),
+                    )
+                })
                 .collect(),
             line_fragments: json
                 .line_fragments
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(repo, template)| (RepoName(repo), LineFragmentTemplate(template)))
+                .map(|(repo, template)| {
+                    (
+                        RepoName(repo.into_owned()),
+                        LineFragmentTemplate(template.into_owned()),
+                    )
+                })
                 .collect(),
         })
     }
@@ -733,17 +750,21 @@ impl TryFrom<StatsJson> for Stats {
     }
 }
 
-impl TryFrom<FileMatchJson> for FileMatch {
+impl TryFrom<FileMatchJson<'_>> for FileMatch {
     type Error = ReplyError;
 
-    fn try_from(json: FileMatchJson) -> Result<FileMatch, ReplyError> {
+    fn try_from(json: FileMatchJson<'_>) -> Result<FileMatch, ReplyError> {
         let checksum_len = json.checksum.0.len();
-        let checksum = <[u8; 8]>::try_from(json.checksum.0.as_slice())
+        let checksum = <[u8; 8]>::try_from(&json.checksum.0[..])
             .map_err(|_| ReplyError::Checksum(checksum_len))?;
         let sub_repository = match json.sub_repository_name.filter(|name| !name.is_empty()) {
             Some(name) => SubRepository::Sub {
-                name: RepoName(name),
-                path: SubRepoPath(json.sub_repository_path.unwrap_or_default()),
+                name: RepoName(name.into_owned()),
+                path: SubRepoPath(
+                    json.sub_repository_path
+                        .map(Cow::into_owned)
+                        .unwrap_or_default(),
+                ),
             },
             None => SubRepository::Root,
         };
@@ -758,24 +779,24 @@ impl TryFrom<FileMatchJson> for FileMatch {
             ),
         };
         Ok(FileMatch {
-            file_name: FileName::from(json.file_name.into_bytes()),
-            repository: RepoName(json.repository),
+            file_name: FileName::from(json.file_name.into_owned().into_bytes()),
+            repository: RepoName(json.repository.into_owned()),
             sub_repository,
             version: match json.version.filter(|version| !version.is_empty()) {
-                Some(version) => FileVersion::Commit(CommitId(version)),
+                Some(version) => FileVersion::Commit(CommitId(version.into_owned())),
                 None => FileVersion::Unbranched,
             },
-            language: json.language,
-            debug: json.debug.unwrap_or_default(),
+            language: json.language.into_owned(),
+            debug: json.debug.map(Cow::into_owned).unwrap_or_default(),
             branches: json
                 .branches
                 .unwrap_or_default()
                 .into_iter()
-                .map(zoekt_index::BranchName)
+                .map(|branch| zoekt_index::BranchName(branch.into_owned()))
                 .collect(),
             matches,
             content: match json.content {
-                Some(content) => FileContent::Whole(content.0),
+                Some(content) => FileContent::Whole(content.0.into_owned()),
                 None => FileContent::Omitted,
             },
             checksum: Checksum(checksum),
@@ -786,14 +807,14 @@ impl TryFrom<FileMatchJson> for FileMatch {
     }
 }
 
-impl From<LineMatchJson> for LineMatch {
-    fn from(json: LineMatchJson) -> LineMatch {
-        let context = |bytes: Option<Base64Bytes>| match bytes {
-            Some(bytes) => SurroundingLines::Lines(bytes.0),
+impl From<LineMatchJson<'_>> for LineMatch {
+    fn from(json: LineMatchJson<'_>) -> LineMatch {
+        let context = |bytes: Option<Base64Bytes<'_>>| match bytes {
+            Some(bytes) => SurroundingLines::Lines(bytes.0.into_owned()),
             None => SurroundingLines::Absent,
         };
         LineMatch {
-            line: json.line.0,
+            line: json.line.0.into_owned(),
             line_start: ByteOffset(json.line_start),
             line_end: ByteOffset(json.line_end),
             line_number: LineNumber(json.line_number),
@@ -805,7 +826,7 @@ impl From<LineMatchJson> for LineMatch {
                 MatchSite::Content
             },
             score: json.score,
-            debug_score: json.debug_score,
+            debug_score: json.debug_score.into_owned(),
             line_fragments: json
                 .line_fragments
                 .unwrap_or_default()
@@ -816,8 +837,8 @@ impl From<LineMatchJson> for LineMatch {
     }
 }
 
-impl From<LineFragmentMatchJson> for LineFragmentMatch {
-    fn from(json: LineFragmentMatchJson) -> LineFragmentMatch {
+impl From<LineFragmentMatchJson<'_>> for LineFragmentMatch {
+    fn from(json: LineFragmentMatchJson<'_>) -> LineFragmentMatch {
         LineFragmentMatch {
             line_offset: LineOffset(json.line_offset),
             offset: ByteOffset(json.offset),
@@ -830,23 +851,23 @@ impl From<LineFragmentMatchJson> for LineFragmentMatch {
     }
 }
 
-impl From<SymbolJson> for Symbol {
-    fn from(json: SymbolJson) -> Symbol {
+impl From<SymbolJson<'_>> for Symbol {
+    fn from(json: SymbolJson<'_>) -> Symbol {
         Symbol {
-            sym: json.sym,
-            kind: json.kind,
-            parent: json.parent,
-            parent_kind: json.parent_kind,
+            sym: json.sym.into_owned(),
+            kind: json.kind.into_owned(),
+            parent: json.parent.into_owned(),
+            parent_kind: json.parent_kind.into_owned(),
         }
     }
 }
 
-impl From<ChunkMatchJson> for ChunkMatch {
-    fn from(json: ChunkMatchJson) -> ChunkMatch {
+impl From<ChunkMatchJson<'_>> for ChunkMatch {
+    fn from(json: ChunkMatchJson<'_>) -> ChunkMatch {
         ChunkMatch {
-            debug_score: json.debug_score,
+            debug_score: json.debug_score.into_owned(),
             content: match json.content {
-                Some(content) => ChunkContent::Bytes(content.0),
+                Some(content) => ChunkContent::Bytes(content.0.into_owned()),
                 None => ChunkContent::Absent,
             },
             ranges: json
