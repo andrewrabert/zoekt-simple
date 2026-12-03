@@ -221,6 +221,13 @@ impl ServerArgs {
 
         let listener = listen.bind().await.map_err(ServerError::Serve)?;
         tracing::info!(addr = %listen, "listening");
+        // Go's net package sets TCP_NODELAY on every connection; without it a
+        // streamed reply waits on the client's delayed ACK.
+        let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
+            if let Err(err) = tcp.set_nodelay(true) {
+                tracing::warn!("set TCP_NODELAY: {err}");
+            }
+        });
         let serve = std::future::IntoFuture::into_future(axum::serve(listener, router));
         tokio::pin!(serve);
 
