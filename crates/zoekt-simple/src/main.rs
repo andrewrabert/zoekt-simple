@@ -6,6 +6,11 @@ use tracing_subscriber::EnvFilter;
 use zoekt_http::ErrorChain;
 use zoekt_simple::search::SearchError;
 
+/// jemalloc returns freed memory to the OS and keeps per-thread caches
+/// small; glibc's per-thread arenas held on to most of what indexing freed.
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Debug, clap::Parser)]
 #[command(name = "zoekt-simple")]
 struct Cli {

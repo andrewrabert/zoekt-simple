@@ -12,6 +12,7 @@ name = "zoekt-simple"
 path = "src/main.rs"
 
 [dependencies]
+tikv-jemallocator = "0.6"
 zoekt-lang = { workspace = true }
 zoekt-query = { workspace = true }
 zoekt-index = { workspace = true }
