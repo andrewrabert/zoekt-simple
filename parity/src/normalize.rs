@@ -20,9 +20,12 @@ static ESCAPED_JSON_VOLATILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\\"(index_time|IndexTime)\\":\\"(?:[^"\\]|\\[^"])*\\""#).expect("valid regex")
 });
 
-/// Rendered durations in HTML and text output, e.g. `took 1.23ms`.
-static DURATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b[0-9]+(?:\.[0-9]+)?(?:ns|µs|us|ms|s)\b").expect("valid regex"));
+/// Rendered durations in HTML and text output, e.g. `took 1.23ms` or an
+/// uptime of `2m43.5s`.
+static DURATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]+)?(?:ns|µs|us|ms|s)\b")
+        .expect("valid regex")
+});
 
 fn json_bytes(bytes: &[u8]) -> Vec<u8> {
     JSON_VOLATILE

@@ -6,11 +6,27 @@ use std::path::{Path, PathBuf};
 
 use crate::git::{GitError, WorkTree, bare_clone, set_origin};
 
-/// Whether a large real-world repository joins the fixtures.
+/// A real-world repository indexed alongside the fixtures, given on the
+/// command line as `NAME=PATH` (for example
+/// `github.com/torvalds/linux=/src/linux`).
 #[derive(Debug, Clone)]
-pub enum RealRepo {
-    Source(PathBuf),
-    Skipped,
+pub struct RealRepo {
+    name: String,
+    source: PathBuf,
+}
+
+impl std::str::FromStr for RealRepo {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<RealRepo, String> {
+        match text.split_once('=') {
+            Some((name, source)) if !name.is_empty() && !source.is_empty() => Ok(RealRepo {
+                name: name.to_owned(),
+                source: PathBuf::from(source),
+            }),
+            _ => Err(format!("expected NAME=PATH, got {text:?}")),
+        }
+    }
 }
 
 /// Bare mirrors laid out as `<repos>/<host>/<owner>/<name>.git`, as zoekt-simple stores them.
@@ -21,7 +37,7 @@ pub struct FixtureSet {
 }
 
 impl FixtureSet {
-    pub fn create(root: &Path, real: &RealRepo) -> Result<FixtureSet, GitError> {
+    pub fn create(root: &Path, real: &[RealRepo]) -> Result<FixtureSet, GitError> {
         let work = root.join("work");
         let mut set = FixtureSet {
             repos: root.join("repos"),
@@ -40,12 +56,11 @@ impl FixtureSet {
         )?;
         set.publish(&edge_cases(work.join("edge"))?, "example.com/fixtures/edge")?;
         set.publish(&other_host(work.join("other"))?, "gitlab.com/team/other")?;
-        if let RealRepo::Source(source) = real {
-            let name = "github.com/sourcegraph/zoekt";
-            let bare = set.bare_path(name);
-            bare_clone(source, &bare)?;
-            set_origin(&bare, name)?;
-            set.names.push(name.to_owned());
+        for repo in real {
+            let bare = set.bare_path(&repo.name);
+            bare_clone(&repo.source, &bare)?;
+            set_origin(&bare, &repo.name)?;
+            set.names.push(repo.name.clone());
         }
         Ok(set)
     }

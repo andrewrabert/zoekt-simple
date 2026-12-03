@@ -65,7 +65,8 @@ pub struct Plan {
     pub left: Side,
     pub right: Side,
     pub out: PathBuf,
-    pub real: RealRepo,
+    pub real: Vec<RealRepo>,
+    pub index_timeout: std::time::Duration,
     pub layout: ShardLayout,
 }
 
@@ -108,8 +109,12 @@ impl Plan {
         recreate(&self.out)?;
         eprintln!("parity: building fixtures");
         let fixtures = FixtureSet::create(&self.out.join("fixtures"), &self.real)?;
-        let left = self.left.capture(&fixtures, &self.out, &self.layout)?;
-        let right = self.right.capture(&fixtures, &self.out, &self.layout)?;
+        let left = self
+            .left
+            .capture(&fixtures, &self.out, &self.layout, self.index_timeout)?;
+        let right = self
+            .right
+            .capture(&fixtures, &self.out, &self.layout, self.index_timeout)?;
         let diff_dir = self.out.join("diff");
         recreate(&diff_dir)?;
         eprintln!("parity: comparing");
@@ -127,6 +132,7 @@ impl Side {
         fixtures: &FixtureSet,
         out: &Path,
         layout: &ShardLayout,
+        index_timeout: std::time::Duration,
     ) -> Result<Capture, RunError> {
         let root = out.join(self.label);
         let absolute_root = std::path::absolute(&root).unwrap_or_else(|_| root.clone());
@@ -150,7 +156,7 @@ impl Side {
             .map_err(server_error)?;
         let index_dir = data.join("index").join("default");
         server
-            .wait_indexed(&index_dir, fixtures.names())
+            .wait_indexed(&index_dir, fixtures.names(), index_timeout)
             .map_err(server_error)?;
 
         eprintln!(

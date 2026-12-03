@@ -27,9 +27,12 @@ struct Args {
     /// Directory for fixtures, server data, logs and diffs (recreated on each run).
     #[arg(long, default_value = "parity-out")]
     out: PathBuf,
-    /// Git repository to index as the large real-world fixture.
-    #[arg(long)]
-    real: Option<PathBuf>,
+    /// A real-world git repository to index too, as NAME=PATH; repeatable.
+    #[arg(long, value_name = "NAME=PATH")]
+    real: Vec<fixtures::RealRepo>,
+    /// Seconds each server gets to finish indexing.
+    #[arg(long, value_name = "SECONDS", default_value_t = 600)]
+    index_timeout: u64,
     /// zoekt-merge-index binary: after indexing, merge the example.com
     /// shards into one compound shard before probing.
     #[arg(long, value_name = "MERGE_TOOL")]
@@ -54,10 +57,8 @@ fn main() -> ExitCode {
         left: run::Side::new("left", &args.left),
         right: run::Side::new("right", &args.right),
         out,
-        real: match args.real {
-            Some(path) => fixtures::RealRepo::Source(path),
-            None => fixtures::RealRepo::Skipped,
-        },
+        real: args.real,
+        index_timeout: std::time::Duration::from_secs(args.index_timeout),
         layout: match args.compound {
             Some(tool) => run::ShardLayout::Compound {
                 tool,

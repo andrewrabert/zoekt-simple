@@ -6,7 +6,6 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(30);
-const INDEX_TIMEOUT: Duration = Duration::from_secs(600);
 const POLL: Duration = Duration::from_secs(1);
 /// Consecutive identical index-directory listings that count as "indexing finished".
 const QUIET_POLLS: u32 = 5;
@@ -25,10 +24,9 @@ pub enum ServerError {
     Exited(std::process::ExitStatus),
     #[error("server not healthy after {READY_TIMEOUT:?}")]
     NotReady,
-    #[error("indexing not finished after {INDEX_TIMEOUT:?}; indexed {indexed:?}")]
-    NotIndexed { indexed: BTreeSet<String> },
-    #[error("indexing settled with repos {indexed:?}, expected {expected:?}")]
-    WrongRepos {
+    #[error("indexing not finished after {timeout:?}; indexed {indexed:?}, expected {expected:?}")]
+    NotIndexed {
+        timeout: Duration,
         indexed: BTreeSet<String>,
         expected: BTreeSet<String>,
     },
@@ -146,9 +144,10 @@ impl RunningServer {
         &mut self,
         index_dir: &Path,
         expected: &[String],
+        timeout: Duration,
     ) -> Result<(), ServerError> {
         let expected: BTreeSet<String> = expected.iter().cloned().collect();
-        let deadline = Instant::now() + INDEX_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let mut last_listing = Vec::new();
         let mut quiet = 0;
         let mut indexed = BTreeSet::new();
@@ -157,13 +156,12 @@ impl RunningServer {
             indexed = self.listed_repos()?;
             let listing = listing(index_dir)?;
             let settled = listing.iter().all(|(name, _)| !name.ends_with(".tmp"));
-            if settled && !listing.is_empty() && listing == last_listing {
+            // A large repository can go several polls between shard files,
+            // so a quiet directory counts only once every repository is listed.
+            if settled && !listing.is_empty() && listing == last_listing && indexed == expected {
                 quiet += 1;
                 if quiet >= QUIET_POLLS {
-                    return match indexed == expected {
-                        true => Ok(()),
-                        false => Err(ServerError::WrongRepos { indexed, expected }),
-                    };
+                    return Ok(());
                 }
             } else {
                 quiet = 0;
@@ -171,7 +169,11 @@ impl RunningServer {
             last_listing = listing;
             std::thread::sleep(POLL);
         }
-        Err(ServerError::NotIndexed { indexed })
+        Err(ServerError::NotIndexed {
+            timeout,
+            indexed,
+            expected,
+        })
     }
 
     fn listed_repos(&self) -> Result<BTreeSet<String>, ServerError> {
