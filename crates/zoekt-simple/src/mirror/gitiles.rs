@@ -178,7 +178,7 @@ impl HostType {
         let content = response.bytes().await.map_err(GitilesError::Request)?;
         let content = content.strip_prefix(XSS_TAG).unwrap_or(&content[..]);
         let projects: HashMap<String, GitilesProject> =
-            zoekt_index::go_json::from_slice(content).map_err(GitilesError::Parse)?;
+            serde_json::from_slice(content).map_err(GitilesError::Parse)?;
 
         let mut result = HashMap::new();
         for (key, project) in projects {

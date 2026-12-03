@@ -35,14 +35,12 @@ pub(crate) struct RepoBranchJson {
     version: String,
 }
 
-/// A value written as Go's json.Marshal writes it: serde_json output with
-/// <, >, &, U+2028 and U+2029 escaped inside strings.
-pub(crate) struct GoJson<'a, T>(pub(crate) &'a T);
+/// A value written as compact JSON.
+pub(crate) struct JsonText<'a, T>(pub(crate) &'a T);
 
-impl<T: serde::Serialize> std::fmt::Display for GoJson<'_, T> {
+impl<T: serde::Serialize> std::fmt::Display for JsonText<'_, T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let encoded = zoekt_index::go_json::to_vec(self.0).map_err(|_| std::fmt::Error)?;
-        f.write_str(std::str::from_utf8(&encoded).map_err(|_| std::fmt::Error)?)
+        f.write_str(&serde_json::to_string(self.0).map_err(|_| std::fmt::Error)?)
     }
 }
 

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use zoekt_index::GoSort;
 
 use super::{CliOutputMode, When};
-use crate::result_page::json::{GoJson, ResultPageJson};
+use crate::result_page::json::{JsonText, ResultPageJson};
 use crate::result_page::{LineRanges, LineText, NumberedLine, PageResults, ResultPage, ResultPath};
 
 const ANSI_MAGENTA: &[u8] = b"\x1b[35m";
@@ -229,9 +229,11 @@ impl SearchOutput {
         ResultPage::new(total, files.len(), results)
     }
 
-    /// Go json.Marshal of the envelope.
+    /// The envelope as compact JSON.
     fn json(page: &ResultPage) -> Vec<u8> {
-        GoJson(&ResultPageJson::from(page)).to_string().into_bytes()
+        JsonText(&ResultPageJson::from(page))
+            .to_string()
+            .into_bytes()
     }
 
     /// Go `f.Repository + "/" + f.FileName`.

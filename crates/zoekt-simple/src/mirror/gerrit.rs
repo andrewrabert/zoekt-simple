@@ -404,8 +404,7 @@ impl GerritClient {
         let body = self
             .get("config/server/info", GerritError::ServerInfo)
             .await?;
-        let info: GerritServerInfo =
-            zoekt_index::go_json::from_slice(&body).map_err(GerritError::Parse)?;
+        let info: GerritServerInfo = serde_json::from_slice(&body).map_err(GerritError::Parse)?;
         info.project_url(&self.root)
     }
 
@@ -417,7 +416,7 @@ impl GerritClient {
         let body = self
             .get(&format!("projects/?S={skip}"), GerritError::ListProjects)
             .await?;
-        zoekt_index::go_json::from_slice(&body).map_err(GerritError::Parse)
+        serde_json::from_slice(&body).map_err(GerritError::Parse)
     }
 
     /// One go-gerrit call: a non-2xx status as an error, and the magic

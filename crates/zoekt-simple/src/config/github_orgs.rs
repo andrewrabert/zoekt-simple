@@ -67,7 +67,7 @@ impl GitHubMirror {
                 return Err(DiscoverOrgsError::Status { url, status });
             }
             let page_orgs: Vec<GitHubOrg> =
-                zoekt_index::go_json::from_slice(&body).map_err(DiscoverOrgsError::Parse)?;
+                serde_json::from_slice(&body).map_err(DiscoverOrgsError::Parse)?;
             if page_orgs.is_empty() {
                 break;
             }

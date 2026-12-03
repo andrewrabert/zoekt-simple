@@ -3,7 +3,6 @@ use axum::response::{IntoResponse, Response};
 use zoekt_index::SearchError;
 
 use crate::error_chain::ErrorChain;
-use crate::go_json_reply::GoJson;
 use crate::json::reply::ErrorReply;
 
 /// Why a JSON API request failed; answered as `{"Error": ...}` (Go jsonError).
@@ -34,6 +33,6 @@ impl IntoResponse for ApiError {
         let reply = ErrorReply {
             error: ErrorChain(&self).to_string(),
         };
-        (status, GoJson(reply)).into_response()
+        (status, axum::Json(reply)).into_response()
     }
 }

@@ -7,7 +7,6 @@ use zoekt_http::ErrorChain;
 use crate::bare_repo::{BareRepoError, RepoFilePath};
 use crate::indexer::queue::QueueFull;
 use crate::repos_dir::RepoPath;
-use crate::result_page::json::GoJson;
 use crate::tasks::{Task, TaskStatus};
 
 /// The POST /api/reindex body.
@@ -72,8 +71,7 @@ impl TryFrom<&[u8]> for ReindexRequest {
     type Error = RestError;
 
     fn try_from(body: &[u8]) -> Result<ReindexRequest, RestError> {
-        let body: ReindexBody =
-            zoekt_index::go_json::decode_first(body).map_err(|_| RestError::InvalidJson)?;
+        let body: ReindexBody = serde_json::from_slice(body).map_err(|_| RestError::InvalidJson)?;
         if body.repo.is_empty() {
             return Err(RestError::MissingRepo);
         }
@@ -121,21 +119,19 @@ impl IntoResponse for RestError {
                     .into_response();
             }
         };
-        go_json(status, &ErrorBody::from(&self))
+        json(status, &ErrorBody::from(&self))
     }
 }
 
 impl IntoResponse for TaskJson {
     fn into_response(self) -> Response {
-        go_json(StatusCode::OK, &self)
+        json(StatusCode::OK, &self)
     }
 }
 
-/// Go writeJSON: Content-Type application/json and json.Encoder output,
-/// which is json.Marshal's followed by a newline.
-fn go_json<T: serde::Serialize>(status: StatusCode, value: &T) -> Response {
-    let body = format!("{}\n", GoJson(value));
-    (status, [(CONTENT_TYPE, "application/json")], body).into_response()
+/// A JSON response.
+fn json<T: serde::Serialize>(status: StatusCode, value: &T) -> Response {
+    (status, axum::Json(value)).into_response()
 }
 
 impl From<&RestError> for ErrorBody {

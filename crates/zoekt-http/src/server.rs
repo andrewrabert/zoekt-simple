@@ -13,7 +13,6 @@ use zoekt_index::{
 use zoekt_query::{Const, Q};
 
 use crate::api_result::{ApiSearchResult, ApiSearchResultJson};
-use crate::go_json_reply::GoJson;
 use crate::health::HealthError;
 use crate::json::reply::SearchResultJson;
 use crate::json::server::JsonServer;
@@ -72,7 +71,7 @@ impl Server {
         let server = server.0;
         let request = RequestContext::new();
         match request.run(move |ctx| server.healthz(ctx)).await {
-            Ok(result) => GoJson(SearchResultJson::from(&result)).into_response(),
+            Ok(result) => axum::Json(SearchResultJson::from(&result)).into_response(),
             Err(err) => PlainError::from(err).into_response(),
         }
     }
@@ -98,7 +97,7 @@ impl Server {
         };
         match (format, result) {
             (ResponseFormat::Json, result) => {
-                GoJson(ApiSearchResultJson::from(&result)).into_response()
+                axum::Json(ApiSearchResultJson::from(&result)).into_response()
             }
             (ResponseFormat::Html, ApiSearchResult::Result(input)) => {
                 ResultsPage { input }.into_response()

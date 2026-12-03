@@ -10,7 +10,6 @@ use serde::de::DeserializeOwned;
 use zoekt_index::{DirectorySearcher, RepoList, SearchContext, SearchResult};
 use zoekt_query::Q;
 
-use crate::go_json_reply::GoJson;
 use crate::json::args::{ListArgs, ListArgsJson, SearchArgs, SearchArgsJson};
 use crate::json::error::ApiError;
 use crate::json::reply::{ListReply, RepoListJson, SearchReply, SearchResultJson};
@@ -51,7 +50,7 @@ impl JsonServer {
         };
         let request = RequestContext::new();
         match request.run(move |ctx| server.search(ctx, args)).await {
-            Ok(result) => GoJson(SearchReply {
+            Ok(result) => axum::Json(SearchReply {
                 result: SearchResultJson::from(&result),
             })
             .into_response(),
@@ -70,7 +69,7 @@ impl JsonServer {
         };
         let request = RequestContext::new();
         match request.run(move |ctx| server.list(ctx, args)).await {
-            Ok(list) => GoJson(ListReply {
+            Ok(list) => axum::Json(ListReply {
                 list: RepoListJson::from(&list),
             })
             .into_response(),
@@ -88,10 +87,9 @@ impl JsonServer {
         Ok(self.searcher.list(ctx, &q, &args.opts)?)
     }
 
-    /// Reads the first JSON value of the body, as Go's json.Decoder.Decode does;
-    /// anything after it is ignored.
+    /// Reads the body as one JSON value.
     fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
-        zoekt_index::go_json::decode_first(body).map_err(ApiError::Decode)
+        serde_json::from_slice(body).map_err(ApiError::Decode)
     }
 
     /// Go http.NotFound.

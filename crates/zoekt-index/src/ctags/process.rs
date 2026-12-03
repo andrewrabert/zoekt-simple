@@ -385,7 +385,7 @@ impl CtagsProcess {
                 continue;
             }
             let text = go_lossy(bytes);
-            let decoded = crate::go_json::from_slice::<Reply>(text.as_bytes()).map(Response::from);
+            let decoded = serde_json::from_slice::<Reply>(text.as_bytes()).map(Response::from);
             match (decoded, fit) {
                 (Ok(Response::Tag(tag)), fit) => return Ok((Response::Tag(tag), fit)),
                 (_, LineFit::Long(_)) => continue,

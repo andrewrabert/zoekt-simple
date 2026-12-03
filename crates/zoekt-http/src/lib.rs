@@ -4,7 +4,6 @@
 mod api_result;
 mod error_chain;
 mod escape;
-mod go_json_reply;
 mod health;
 mod human_unit;
 mod json;

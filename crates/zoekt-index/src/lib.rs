@@ -14,7 +14,7 @@ mod duration;
 mod eval;
 mod file_match;
 mod file_order;
-pub mod go_json;
+mod go_json;
 mod go_sort;
 mod go_url;
 mod go_utf8;

@@ -15,7 +15,7 @@ use crate::instructions::McpInstructions;
 use crate::query_shape::QueryShape;
 use crate::repos_dir::{RepoPath, ReposDir};
 use crate::result_page::ResultPage;
-use crate::result_page::json::{GoJson, ResultPageJson};
+use crate::result_page::json::{JsonText, ResultPageJson};
 
 /// One index's MCP server (Go internal/server): the search and get_file tools.
 #[derive(Clone)]
@@ -263,7 +263,7 @@ impl ZoektMcp {
                 listing.page(&result)
             }
         };
-        let text = GoJson(&ResultPageJson::from(&page)).to_string();
+        let text = JsonText(&ResultPageJson::from(&page)).to_string();
         CallToolResult::success(vec![ContentBlock::text(text)])
     }
 

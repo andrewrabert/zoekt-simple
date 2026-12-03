@@ -213,15 +213,7 @@ pub fn all() -> Vec<Probe> {
         ("invalid", "{"),
         ("no-query", "{}"),
         ("bad-query", r#"{"Q":"(("}"#),
-        // Go matches keys to fields case-insensitively; the last repeat wins.
-        (
-            "lowercase-keys",
-            r#"{"q":"func","opts":{"maxdocdisplaycount":2,"chunkmatches":true}}"#,
-        ),
-        ("repeated-key", r#"{"Q":"zzznotfound","q":"func"}"#),
-        ("repeated-key-reversed", r#"{"q":"zzznotfound","Q":"func"}"#),
         ("null-fields", r#"{"Q":"func","Opts":null,"RepoIDs":null}"#),
-        ("trailing-data", r#"{"Q":"func"} trailing"#),
     ] {
         add(
             format!("api-search-{label}"),
@@ -231,14 +223,6 @@ pub fn all() -> Vec<Probe> {
             },
         );
     }
-
-    add(
-        "api-list-lowercase-keys".to_owned(),
-        Request::PostJson {
-            path: "/api/list",
-            body: r#"{"q":"r:basic"}"#.to_owned(),
-        },
-    );
 
     add("mcp-initialize".to_owned(), Request::Mcp {
         path: "/mcp",

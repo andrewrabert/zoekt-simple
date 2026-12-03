@@ -65,7 +65,9 @@ pub fn shard_json(bytes: &[u8], side_root: &Path) -> Vec<u8> {
 /// - index times in the HTML repository list;
 /// - /api/list repositories, which Go merges through a map, sorted by name;
 /// - /healthz, whose early-stopping search scans a timing-dependent number
-///   of shards, reduced to whether it answered.
+///   of shards, reduced to whether it answered;
+/// - JSON bodies re-serialized from their parsed values, since the servers'
+///   JSON encoders differ in escaping, number formatting and a trailing newline.
 pub fn probe_body(probe: &str, status: u16, bytes: &[u8], side_root: &Path) -> Vec<u8> {
     if status >= 400 {
         return error_body(bytes);
@@ -83,13 +85,44 @@ pub fn probe_body(probe: &str, status: u16, bytes: &[u8], side_root: &Path) -> V
     if probe.ends_with("_healthz") {
         return b"<healthz search>".to_vec();
     }
-    if probe.contains("-api-list-") {
-        return sorted_list(&masked).unwrap_or(masked);
-    }
     if probe.contains("mcp-") {
         return mcp_payload(&masked).unwrap_or(masked);
     }
-    masked
+    let masked = match probe.contains("-api-list-") {
+        true => sorted_list(&masked).unwrap_or(masked),
+        false => masked,
+    };
+    canonical_json(&masked).unwrap_or(masked)
+}
+
+/// A JSON body as serde_json writes its parsed value; anything that does not
+/// parse is left as it is.
+fn canonical_json(body: &[u8]) -> Option<Vec<u8>> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    serde_json::to_vec(&integral_floats(value)).ok()
+}
+
+/// Floats with no fraction as integers: Go writes 501.0 as `501`, serde_json
+/// as `501.0`.
+fn integral_floats(value: serde_json::Value) -> serde_json::Value {
+    const EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
+    match value {
+        serde_json::Value::Number(number) => match number.as_f64() {
+            Some(float) if number.is_f64() && float.fract() == 0.0 && float.abs() < EXACT => {
+                serde_json::Value::from(float as i64)
+            }
+            _ => serde_json::Value::Number(number),
+        },
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(integral_floats).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key, integral_floats(value)))
+                .collect(),
+        ),
+        other => other,
+    }
 }
 
 /// An MCP response reduced to its JSON-RPC payload: the transport framing

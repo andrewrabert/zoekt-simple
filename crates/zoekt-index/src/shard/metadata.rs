@@ -155,7 +155,7 @@ impl ShardMetadata {
         toc: &Toc,
         check: VersionCheck,
     ) -> Result<ShardMetadata, LoadError> {
-        let json: IndexMetadataJson = crate::go_json::from_slice(file.read(toc.metadata)?)?;
+        let json: IndexMetadataJson = serde_json::from_slice(file.read(toc.metadata)?)?;
         let mut index = IndexMetadata::try_from(json)?;
 
         let repositories = ShardMetadata::read_repositories(file, toc, index.index_format_version);
@@ -230,9 +230,9 @@ impl ShardMetadata {
             &meta
         };
         let jsons: Vec<RepositoryJson> = if format.0 >= NEXT_INDEX_FORMAT_VERSION.0 {
-            crate::go_json::from_slice(blob)?
+            serde_json::from_slice(blob)?
         } else {
-            vec![crate::go_json::from_slice(blob)?]
+            vec![serde_json::from_slice(blob)?]
         };
         let mut repositories = Vec::with_capacity(jsons.len());
         for json in jsons {
