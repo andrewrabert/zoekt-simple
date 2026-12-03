@@ -59,6 +59,7 @@ impl RunningServer {
     pub fn start(
         command: &[String],
         config: &Path,
+        git_config: &Path,
         log: &Path,
     ) -> Result<RunningServer, ServerError> {
         let (program, args) = command.split_first().ok_or(ServerError::EmptyCommand)?;
@@ -83,7 +84,7 @@ impl RunningServer {
             .env_remove("ZOEKT_CONFIG")
             .env_remove("ZOEKT_LISTEN")
             .env_remove("ZOEKT_URL")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_GLOBAL", git_config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())

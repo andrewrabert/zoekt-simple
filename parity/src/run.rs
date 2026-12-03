@@ -1,6 +1,6 @@
 //! Runs both sides on the same fixtures and compares what they produced.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -68,6 +68,12 @@ pub struct Plan {
     pub real: Vec<RealRepo>,
     pub index_timeout: std::time::Duration,
     pub layout: ShardLayout,
+    /// How many times the reference (left) server answers the probes: it
+    /// indexes once, then restarts on that index for each further run. Probes
+    /// whose responses differ between these runs are unstable in the
+    /// reference itself; their left/right differences are reported apart
+    /// from the failures.
+    pub reference_runs: usize,
 }
 
 /// How the indexed shards are laid out when probed.
@@ -94,7 +100,7 @@ const COMPOUND_PREFIX: &str = "example.com%2F";
 const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub enum Outcome {
-    Identical(usize),
+    Identical(Report),
     Different(Report),
 }
 
@@ -112,15 +118,27 @@ impl Plan {
         let left = self
             .left
             .capture(&fixtures, &self.out, &self.layout, self.index_timeout)?;
+        let mut unstable = BTreeSet::new();
+        for run in 2..=self.reference_runs {
+            let again = self
+                .left
+                .reprobe(&fixtures, &self.out, self.index_timeout, run)?;
+            unstable.extend(
+                left.responses
+                    .iter()
+                    .filter(|(name, exchange)| again.get(*name) != Some(*exchange))
+                    .map(|(name, _)| name.clone()),
+            );
+        }
         let right = self
             .right
             .capture(&fixtures, &self.out, &self.layout, self.index_timeout)?;
         let diff_dir = self.out.join("diff");
         recreate(&diff_dir)?;
         eprintln!("parity: comparing");
-        let report = Report::compare(&left, &right, &diff_dir)?;
+        let report = Report::compare(&left, &right, &diff_dir, &unstable)?;
         Ok(match report.mismatches.is_empty() {
-            true => Outcome::Identical(report.compared),
+            true => Outcome::Identical(report),
             false => Outcome::Different(report),
         })
     }
@@ -152,8 +170,13 @@ impl Side {
             self.label,
             self.command.join(" ")
         );
-        let mut server = RunningServer::start(&self.command, &config, &root.join("server.log"))
-            .map_err(server_error)?;
+        let mut server = RunningServer::start(
+            &self.command,
+            &config,
+            fixtures.git_config(),
+            &root.join("server.log"),
+        )
+        .map_err(server_error)?;
         let index_dir = data.join("index").join("default");
         server
             .wait_indexed(&index_dir, fixtures.names(), index_timeout)
@@ -177,36 +200,7 @@ impl Side {
             }
             std::thread::sleep(RELOAD_WAIT);
         }
-        let responses_dir = root.join("responses");
-        recreate(&responses_dir)?;
-        let mut responses = BTreeMap::new();
-        for probe in probes::all() {
-            let exchange = match &probe.request {
-                Request::Get(path) => server.get(path),
-                Request::PostJson { path, body } => {
-                    server.post(path, "application/json", "application/json", body)
-                }
-                Request::Mcp { path, body } => server.post(
-                    path,
-                    "application/json",
-                    "application/json, text/event-stream",
-                    body,
-                ),
-            }
-            .map_err(server_error)?;
-            let exchange = Exchange {
-                body: normalize::probe_body(
-                    &probe.name,
-                    exchange.status,
-                    &exchange.body,
-                    &absolute_root,
-                ),
-                ..exchange
-            };
-            let file = responses_dir.join(&probe.name);
-            std::fs::write(&file, render(&exchange)).map_err(|e| RunError::Prepare(file, e))?;
-            responses.insert(probe.name, exchange);
-        }
+        let responses = self.send_probes(&server, &root.join("responses"), &absolute_root)?;
         drop(server);
 
         let mut shards = BTreeMap::new();
@@ -229,6 +223,86 @@ impl Side {
             shards.insert(name, parts);
         }
         Ok(Capture { shards, responses })
+    }
+
+    /// Restarts this side's server on the index its capture left behind and
+    /// answers the probes again, into `responses-<run>`.
+    fn reprobe(
+        &self,
+        fixtures: &FixtureSet,
+        out: &Path,
+        index_timeout: std::time::Duration,
+        run: usize,
+    ) -> Result<BTreeMap<String, Exchange>, RunError> {
+        let root = out.join(self.label);
+        let absolute_root = std::path::absolute(&root).unwrap_or_else(|_| root.clone());
+        let server_error = |source| RunError::Server {
+            side: self.label,
+            source,
+        };
+        eprintln!("parity: {}: run {run}: restarting", self.label);
+        let mut server = RunningServer::start(
+            &self.command,
+            &root.join("config.yaml"),
+            fixtures.git_config(),
+            &root.join(format!("server-{run}.log")),
+        )
+        .map_err(server_error)?;
+        server
+            .wait_indexed(
+                &root.join("data").join("index").join("default"),
+                fixtures.names(),
+                index_timeout,
+            )
+            .map_err(server_error)?;
+        self.send_probes(
+            &server,
+            &root.join(format!("responses-{run}")),
+            &absolute_root,
+        )
+    }
+
+    /// Sends every probe, writing each normalized response to `dir`.
+    fn send_probes(
+        &self,
+        server: &RunningServer,
+        dir: &Path,
+        absolute_root: &Path,
+    ) -> Result<BTreeMap<String, Exchange>, RunError> {
+        let server_error = |source| RunError::Server {
+            side: self.label,
+            source,
+        };
+        recreate(dir)?;
+        let mut responses = BTreeMap::new();
+        for probe in probes::all() {
+            let exchange = match &probe.request {
+                Request::Get(path) => server.get(path),
+                Request::PostJson { path, body } => {
+                    server.post(path, "application/json", "application/json", body)
+                }
+                Request::Mcp { path, body } => server.post(
+                    path,
+                    "application/json",
+                    "application/json, text/event-stream",
+                    body,
+                ),
+            }
+            .map_err(server_error)?;
+            let exchange = Exchange {
+                body: normalize::probe_body(
+                    &probe.name,
+                    exchange.status,
+                    &exchange.body,
+                    absolute_root,
+                ),
+                ..exchange
+            };
+            let file = dir.join(&probe.name);
+            std::fs::write(&file, render(&exchange)).map_err(|e| RunError::Prepare(file, e))?;
+            responses.insert(probe.name, exchange);
+        }
+        Ok(responses)
     }
 }
 
@@ -262,20 +336,29 @@ fn merge_shards(tool: &Path, index_dir: &Path) -> Result<(), RunError> {
 pub struct Report {
     compared: usize,
     mismatches: Vec<String>,
+    /// Differences in responses that also differ between two runs of the
+    /// reference.
+    unstable: Vec<String>,
 }
 
 impl Report {
-    fn compare(left: &Capture, right: &Capture, diff_dir: &Path) -> Result<Report, RunError> {
+    fn compare(
+        left: &Capture,
+        right: &Capture,
+        diff_dir: &Path,
+        unstable: &BTreeSet<String>,
+    ) -> Result<Report, RunError> {
         let mut report = Report {
             compared: 0,
             mismatches: Vec::new(),
+            unstable: Vec::new(),
         };
 
         for name in left
             .shards
             .keys()
             .chain(right.shards.keys())
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
         {
             report.compared += 1;
             match (left.shards.get(name), right.shards.get(name)) {
@@ -313,9 +396,11 @@ impl Report {
                     first_difference(&l.body, &r.body)
                 ));
             }
-            report
-                .mismatches
-                .push(format!("response {name}: {}", what.join(", ")));
+            let line = format!("response {name}: {}", what.join(", "));
+            match unstable.contains(name) {
+                true => report.unstable.push(line),
+                false => report.mismatches.push(line),
+            }
             for (side, exchange) in [("left", l), ("right", r)] {
                 let file = diff_dir.join(format!("{name}.{side}"));
                 std::fs::write(&file, render(exchange)).map_err(|e| RunError::Prepare(file, e))?;
@@ -357,11 +442,15 @@ impl fmt::Display for Report {
         for mismatch in &self.mismatches {
             writeln!(f, "{mismatch}")?;
         }
+        for difference in &self.unstable {
+            writeln!(f, "unstable in the reference too: {difference}")?;
+        }
         writeln!(
             f,
-            "{} of {} comparisons differ",
+            "{} of {} comparisons differ, {} more only where the reference differs from itself",
             self.mismatches.len(),
-            self.compared
+            self.compared,
+            self.unstable.len()
         )
     }
 }

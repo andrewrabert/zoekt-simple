@@ -41,6 +41,11 @@ struct Args {
     /// before probing (for example to write a tombstone .meta file).
     #[arg(long, value_name = "COMMAND", requires = "compound")]
     after_merge: Option<PathBuf>,
+    /// Times the reference answers the probes, restarting on its index
+    /// between runs; probes whose responses differ between its own runs are
+    /// reported apart from the failures.
+    #[arg(long, value_name = "RUNS", default_value_t = 1)]
+    reference_runs: usize,
 }
 
 fn main() -> ExitCode {
@@ -59,6 +64,7 @@ fn main() -> ExitCode {
         out,
         real: args.real,
         index_timeout: std::time::Duration::from_secs(args.index_timeout),
+        reference_runs: args.reference_runs,
         layout: match args.compound {
             Some(tool) => run::ShardLayout::Compound {
                 tool,
@@ -71,8 +77,8 @@ fn main() -> ExitCode {
         },
     };
     match plan.execute() {
-        Ok(run::Outcome::Identical(count)) => {
-            println!("identical: {count} comparisons");
+        Ok(run::Outcome::Identical(report)) => {
+            print!("{report}");
             ExitCode::SUCCESS
         }
         Ok(run::Outcome::Different(report)) => {

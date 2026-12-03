@@ -112,6 +112,8 @@ fn io_error(context: impl std::fmt::Display) -> impl FnOnce(std::io::Error) -> B
 struct Side {
     label: &'static str,
     command: Vec<String>,
+    /// The global git config the server runs with.
+    git_config: PathBuf,
 }
 
 /// One server indexing from scratch.
@@ -161,17 +163,20 @@ fn run(args: &Args) -> Result<String, BenchError> {
         std::fs::remove_dir_all(&out).map_err(io_error(out.display()))?;
     }
     let repos = out.join("repos");
+    let git_config = out.join("gitconfig");
     for repo in &args.real {
-        prepare_repo(repo, &repos)?;
+        prepare_repo(repo, &repos, &git_config)?;
     }
     let sides = [
         Side {
             label: "go",
             command: args.go.split_whitespace().map(str::to_owned).collect(),
+            git_config: git_config.clone(),
         },
         Side {
             label: "rust",
             command: args.rust.split_whitespace().map(str::to_owned).collect(),
+            git_config: git_config.clone(),
         },
     ];
     let timeout = Duration::from_secs(args.index_timeout);
@@ -198,12 +203,17 @@ fn run(args: &Args) -> Result<String, BenchError> {
     Ok(render(&index_runs, &search_runs))
 }
 
-/// A bare clone that fetches from its local source, so indexing never
-/// waits on the network; its origin URL still names the repository.
-fn prepare_repo(repo: &RealRepo, repos: &Path) -> Result<(), BenchError> {
+/// A bare clone whose origin URL names the repository, and a rule in the
+/// servers' global git config that sends its fetches to the local source,
+/// so indexing never waits on the network. (The rule is not in the clone:
+/// go-git applies a clone's own insteadOf rules when naming it.)
+fn prepare_repo(repo: &RealRepo, repos: &Path, git_config: &Path) -> Result<(), BenchError> {
     let bare = repos.join(format!("{}.git", repo.name));
     let url = format!("https://{}.git", repo.name);
-    let source = repo.source.display().to_string();
+    let source = std::path::absolute(&repo.source)
+        .map_err(io_error(repo.source.display()))?
+        .display()
+        .to_string();
     git(&[
         "clone",
         "--quiet",
@@ -215,9 +225,9 @@ fn prepare_repo(repo: &RealRepo, repos: &Path) -> Result<(), BenchError> {
     let git_dir = bare.display().to_string();
     git(&["--git-dir", &git_dir, "config", "remote.origin.url", &url])?;
     git(&[
-        "--git-dir",
-        &git_dir,
         "config",
+        "--file",
+        &git_config.display().to_string(),
         &format!("url.{source}.insteadOf"),
         &url,
     ])
@@ -364,6 +374,8 @@ impl Server {
             .arg(&listen)
             .env_remove("ZOEKT_CONFIG")
             .env_remove("ZOEKT_LISTEN")
+            .env("GIT_CONFIG_GLOBAL", &side.git_config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
             .stdout(log_file)

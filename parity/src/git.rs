@@ -129,8 +129,8 @@ impl WorkTree {
 }
 
 /// Points a bare mirror's origin at `https://<name>.git`, as zoekt-simple's mirrors are.
-/// go-git applies `url.*.insteadOf` when naming repositories, so no rewrite back to the
-/// local source is set; the servers' fetches fail without prompting instead.
+/// go-git applies a mirror's own `url.*.insteadOf` rules when naming repositories, so
+/// the rewrite back to the local source lives in the servers' global git config.
 pub fn set_origin(bare: &Path, name: &str) -> Result<(), GitError> {
     let url = format!("https://{name}.git");
     let git_dir = bare.to_string_lossy();

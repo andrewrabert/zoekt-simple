@@ -29,11 +29,14 @@ impl std::str::FromStr for RealRepo {
     }
 }
 
-/// Bare mirrors laid out as `<repos>/<host>/<owner>/<name>.git`, as zoekt-simple stores them.
+/// Bare mirrors laid out as `<repos>/<host>/<owner>/<name>.git`, as zoekt-simple stores them,
+/// and a git config that sends each mirror's fetches to its local source.
 #[derive(Debug)]
 pub struct FixtureSet {
     repos: PathBuf,
     names: Vec<String>,
+    git_config: PathBuf,
+    rewrites: String,
 }
 
 impl FixtureSet {
@@ -42,6 +45,8 @@ impl FixtureSet {
         let mut set = FixtureSet {
             repos: root.join("repos"),
             names: Vec::new(),
+            git_config: root.join("gitconfig"),
+            rewrites: String::new(),
         };
 
         let basic = basic(work.join("basic"))?;
@@ -61,8 +66,22 @@ impl FixtureSet {
             bare_clone(&repo.source, &bare)?;
             set_origin(&bare, &repo.name)?;
             set.names.push(repo.name.clone());
+            set.rewrite(&repo.source, &repo.name)?;
         }
+        std::fs::write(&set.git_config, &set.rewrites).map_err(|source| GitError::Write {
+            path: set.git_config.clone(),
+            source,
+        })?;
         Ok(set)
+    }
+
+    /// The global git config for the servers: `url.<source>.insteadOf`
+    /// rules that point every mirror's origin at the repository it was
+    /// cloned from, so fetches never leave the machine. It is global, not
+    /// in the mirrors, because go-git applies a mirror's own insteadOf
+    /// rules when naming the repository.
+    pub fn git_config(&self) -> &Path {
+        &self.git_config
     }
 
     pub fn repos(&self) -> &Path {
@@ -82,6 +101,23 @@ impl FixtureSet {
         tree.publish(&bare)?;
         set_origin(&bare, name)?;
         self.names.push(name.to_owned());
+        self.rewrite(tree.dir(), name)
+    }
+
+    fn rewrite(&mut self, source: &Path, name: &str) -> Result<(), GitError> {
+        let source = std::path::absolute(source).map_err(|e| GitError::Write {
+            path: source.to_owned(),
+            source: e,
+        })?;
+        let source = source
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        writeln!(
+            self.rewrites,
+            "[url \"{source}\"]\n\tinsteadOf = https://{name}.git"
+        )
+        .ok();
         Ok(())
     }
 }
