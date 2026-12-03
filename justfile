@@ -37,10 +37,59 @@ ensure-config:
     config="${ZOEKT_CONFIG:-config.yaml}"
     [ -f "$config" ] || { cat <<< '{{default-config}}' > "$config"; echo "wrote $config"; }
 
-# Build all binaries
-build: ensure-submodules
+# Build the Go binaries (the parity reference)
+[group: 'go']
+go-build: ensure-submodules
     CGO_ENABLED=0 go build -o build/ ./cmd/...
     cd zoekt && CGO_ENABLED=0 go build -o ../build/ ./cmd/...
+
+# Run the Go tests
+[group: 'go']
+[positional-arguments]
+go-test *args:
+    go test "$@" ./...
+
+[group: 'test']
+test:
+    cargo test --tests --workspace --all-targets
+
+[group: 'check']
+check:
+    cargo check --tests --workspace --all-targets
+
+[group: 'check']
+ci: test
+    cargo clippy --workspace --all-targets --all-features -- --deny warnings
+    cargo fmt --all -- --check
+    cargo update --locked --package zoekt-simple
+
+[group: 'check']
+clippy:
+    cargo clippy --workspace --all-targets --all-features -- --deny warnings
+
+[group: 'check']
+outdated:
+    cargo outdated --workspace --root-deps-only --exit-code 1
+
+[group: 'misc']
+build:
+    cargo build
+
+[group: 'misc']
+fmt:
+    cargo fmt --all
+
+# install zoekt-simple from this checkout
+[group: 'misc']
+install:
+    cargo install --force --path crates/zoekt-simple
+
+# Compare the Go and Rust servers
+[group: 'check']
+[positional-arguments]
+parity *args: go-build
+    cargo build --release --package zoekt-simple --package parity
+    ./target/release/parity --left "build/zoekt-server" --right "target/release/zoekt-simple server" "$@"
 
 # Build the Docker image
 [group: "docker"]
@@ -56,25 +105,17 @@ docker-run tag="zoekt-simple:latest" *args="":
 # Run the server
 [group: "run"]
 [positional-arguments]
-server *args: build ensure-env ensure-config
-    #!/usr/bin/env bash
-    set -euo pipefail
-    export PATH="{{justfile_directory()}}/build:$PATH"
-    exec zoekt-server "$@"
+server *args: ensure-env ensure-config
+    cargo run --release -- server "$@"
 
 # Search the running server
 [group: "run"]
 [positional-arguments]
-search *args: build ensure-env
-    ./build/zoekt-search "$@"
+search *args: ensure-env
+    cargo run --release -- search "$@"
 
 # Get a file from the running server
 [group: "run"]
 [positional-arguments]
-get-file *args: build ensure-env
-    ./build/zoekt-get-file "$@"
-
-# Run tests
-[positional-arguments]
-test *args:
-    go test "$@" ./...
+get-file *args: ensure-env
+    cargo run --release -- get-file "$@"

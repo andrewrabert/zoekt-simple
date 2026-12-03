@@ -1,0 +1,16 @@
+[package]
+name = "parity"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Runs two zoekt-simple server builds on the same fixtures and diffs their shards and HTTP responses"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+form_urlencoded = "1"
+memchr = "2"
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+ureq = "3"

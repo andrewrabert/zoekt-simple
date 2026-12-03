@@ -1,0 +1,85 @@
+
+<html>
+{% include "head.html" %}
+<title>Results for {{ Escaper::Html.apply(input.query_str.0.as_bytes()) }}</title>
+<script>
+  function zoektAddQ(atom) {
+      window.location.href = "/search?q=" + encodeURIComponent("{{ Escaper::JsString.apply(input.query_str.0.as_bytes()) }}" + " " + atom) +
+	  "&" + "num=" + {{ crate::escape::JsValue(*input.last.num.0) }};
+  }
+</script>
+<body id="results">
+  {% include "navbar.html" %}
+  <div class="container-fluid container-results">
+    <h5>
+      {% if input.stats.crashes != 0 %}<br><b>{{ input.stats.crashes }} shards crashed</b><br>{% endif %}
+      {% let file_count = input.file_matches.len() %}
+      Found {{ input.stats.match_count }} results in {{ input.stats.file_count }} files{% if file_count < input.stats.file_count || (input.stats.shards_skipped > 0 || input.stats.files_skipped > 0) %},
+        showing top {{ file_count }} files (<a rel="nofollow"
+           href="search?q={{ Escaper::UrlPartInAttr.apply(input.last.query.0.as_bytes()) }}&num={{ input.last.num.more() }}">show more</a>).
+      {% else %}.{% endif %}
+    </h5>
+    {% for file in input.file_matches.iter() %}
+    <table class="table table-hover table-condensed">
+      <thead>
+        <tr>
+          <th colspan="2">
+            {% if !file.url.0.is_empty() %}<a name="{{ Escaper::Html.apply(file.result_id.0.as_bytes()) }}" class="result"></a><a href="{{ Escaper::UrlInAttr.apply(file.url.0.as_bytes()) }}" >{% else %}<a name="{{ Escaper::Html.apply(file.result_id.0.as_bytes()) }}">{% endif %}
+            <small>
+              {{ Escaper::Html.apply(file.repo.0.as_bytes()) }}:{{ Escaper::Html.apply(file.file_name.as_bytes()) }} {% if !file.score_debug.is_empty() %}<i>({{ Escaper::Html.apply(file.score_debug.as_bytes()) }})</i>{% endif %}</a>:
+              <span style="font-weight: normal">[ {% if !file.branches.is_empty() %}{% for branch in file.branches.iter() %}<span class="label label-default">{{ Escaper::Html.apply(branch.0.as_bytes()) }}</span>,{% endfor %}{% endif %} ]</span>
+              {% if !file.language.is_empty() %}<button
+                   title="restrict search to files written in {{ Escaper::Html.apply(file.language.as_bytes()) }}"
+                   onclick="zoektAddQ('lang:&quot;{{ Escaper::JsStringInAttr.apply(file.language.as_bytes()) }}&quot;')" class="label label-primary">language {{ Escaper::Html.apply(file.language.as_bytes()) }}</button></span>{% endif %}
+              {% if let Occurrence::DuplicateOf(dup) = file.occurrence.clone() %}<a class="label label-dup" href="#{{ Escaper::UrlPartInAttr.apply(dup.0.as_bytes()) }}">Duplicate result</a>{% endif %}
+            </small>
+          </th>
+        </tr>
+      </thead>
+      {% if file.occurrence == Occurrence::First %}
+      <tbody>
+        {% for m in file.matches.iter() %}
+        {% if m.line_num.0 > 0 %}
+        <tr>
+          <td class="match-bg" style="width: 1%; white-space: nowrap;">
+<pre class="inline-pre"><p style="margin: 0px;">{% let before_lines = m.before.numbered_lines(*m.line_num, ContextSide::Before) %}{% for line in before_lines.iter() %}<span class="noselect"><u>{{ line.line_num }}</u>:</span>
+{% endfor %}<span class="noselect">{% if !m.url.0.is_empty() %}<a href="{{ Escaper::UrlInAttr.apply(m.url.0.as_bytes()) }}">{% endif %}<u>{{ m.line_num.0 }}</u>{% if !m.url.0.is_empty() %}</a>{% endif %}:</span>
+{% let after_lines = m.after.numbered_lines(*m.line_num, ContextSide::After) %}{% for line in after_lines.iter() %}<span class="noselect"><u>{{ line.line_num }}</u>:</span>
+{% endfor %}</p></pre>
+          </td>
+          <td class="match-bg">
+<pre class="inline-pre"><p style="margin: 0px;">{% for line in before_lines.iter() %} {{ Escaper::Html.apply(line.content) }}
+{% endfor %}</p> {% for fragment in m.fragments.iter() %}{{ Escaper::Html.apply(fragment.pre.limit_pre(100).as_ref()) }}<b>{{ Escaper::Html.apply(fragment.matched.as_bytes()) }}</b>{{ Escaper::Html.apply(fragment.post.trimmed_limit_post(100).as_ref()) }}{% endfor %}<p style="margin: 0px;">{% for line in after_lines.iter() %} {{ Escaper::Html.apply(line.content) }}
+{% endfor %}</p>{% if !m.score_debug.is_empty() %}<i>({{ Escaper::Html.apply(m.score_debug.as_bytes()) }})</i>{% endif %}</pre>
+          </td>
+        </tr>
+        {% endif %}
+      </tbody>
+      {% endfor %}
+      {% endif %}
+    </table>
+    {% endfor %}
+
+  <nav class="navbar navbar-default navbar-bottom">
+    <div class="container">
+      {% include "footer.html" %}
+      <p class="navbar-text navbar-right">
+      Took {{ input.stats.duration }}{% if input.stats.wait.0 != 0 %} (queued: {{ input.stats.wait }}){% endif %} for
+      {{ crate::human_unit::HumanUnit(*input.stats.index_bytes_loaded) }}B index data,
+      {{ input.stats.ngram_matches }} ngram matches,
+      {{ input.stats.files_considered }} docs considered,
+      {{ input.stats.files_loaded }} docs ({{ crate::human_unit::HumanUnit(*input.stats.content_bytes_loaded) }}B) loaded,
+      {{ input.stats.shards_scanned }} shards scanned,
+      {{ input.stats.shards_skipped_filter }} shards filtered
+      {%- if input.stats.files_skipped != 0 || input.stats.shards_skipped != 0 -%}
+        , {{ input.stats.files_skipped }} docs skipped, {{ input.stats.shards_skipped }} shards skipped
+      {%- endif -%}
+	  .
+      </p>
+    </div>
+  </nav>
+  </div>
+  {% include "jsdep.html" %}
+</body>
+</html>
+{# end of template #}

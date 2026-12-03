@@ -1,0 +1,36 @@
+
+<html>
+  {% include "head.html" %}
+  <title>About &lt;em>zoekt&lt;/em></title>
+<body>
+  <div class="jumbotron">
+    <div class="container">
+      {% include "searchbox.html" %}
+    </div>
+  </div>
+
+  <div class="container">
+    <p>
+      This is <a href="http://github.com/sourcegraph/zoekt"><em>zoekt</em> (IPA: /zukt/)</a>,
+      an open-source full text search engine. It's pronounced roughly as you would
+      pronounce "zooked" in English.
+    </p>
+    <p>
+    Uptime {{ input.uptime }}
+    </p>
+
+    <p>
+    Used {{ crate::human_unit::HumanUnit(*input.stats.index_bytes) }} memory for
+    {{ input.stats.documents }} documents ({{ crate::human_unit::HumanUnit(*input.stats.content_bytes) }})
+    from {{ input.stats.repos }} repositories.
+    </p>
+  </div>
+
+  <nav class="navbar navbar-default navbar-bottom">
+    <div class="container">
+      {% include "footer.html" %}
+      <p class="navbar-text navbar-right">
+      </p>
+    </div>
+  </nav>
+{# end of template #}

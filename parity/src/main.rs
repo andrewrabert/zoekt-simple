@@ -1,0 +1,85 @@
+//! Runs two zoekt-simple server builds against the same fixture repositories
+//! and reports every difference in the shards they write and the HTTP
+//! responses they serve.
+
+mod fixtures;
+mod git;
+mod normalize;
+mod probes;
+mod run;
+mod server;
+mod shard;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+
+/// Diff two zoekt-simple server builds on shared fixtures.
+#[derive(Debug, Parser)]
+struct Args {
+    /// Command that starts the reference server; `--config FILE --listen ADDR` is appended.
+    #[arg(long)]
+    left: String,
+    /// Command that starts the server under test; `--config FILE --listen ADDR` is appended.
+    #[arg(long)]
+    right: String,
+    /// Directory for fixtures, server data, logs and diffs (recreated on each run).
+    #[arg(long, default_value = "parity-out")]
+    out: PathBuf,
+    /// Git repository to index as the large real-world fixture.
+    #[arg(long)]
+    real: Option<PathBuf>,
+    /// zoekt-merge-index binary: after indexing, merge the example.com
+    /// shards into one compound shard before probing.
+    #[arg(long, value_name = "MERGE_TOOL")]
+    compound: Option<PathBuf>,
+    /// Command run with the index directory as its argument after the merge,
+    /// before probing (for example to write a tombstone .meta file).
+    #[arg(long, value_name = "COMMAND", requires = "compound")]
+    after_merge: Option<PathBuf>,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    let plan = run::Plan {
+        left: run::Side::new("left", &args.left),
+        right: run::Side::new("right", &args.right),
+        out: args.out,
+        real: match args.real {
+            Some(path) => fixtures::RealRepo::Source(path),
+            None => fixtures::RealRepo::Skipped,
+        },
+        layout: match args.compound {
+            Some(tool) => run::ShardLayout::Compound {
+                tool,
+                after: match args.after_merge {
+                    Some(command) => run::AfterMerge::Run(command),
+                    None => run::AfterMerge::Nothing,
+                },
+            },
+            None => run::ShardLayout::Simple,
+        },
+    };
+    match plan.execute() {
+        Ok(run::Outcome::Identical(count)) => {
+            println!("identical: {count} comparisons");
+            ExitCode::SUCCESS
+        }
+        Ok(run::Outcome::Different(report)) => {
+            print!("{report}");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            let mut message = err.to_string();
+            let mut source = std::error::Error::source(&err);
+            while let Some(cause) = source {
+                message.push_str(": ");
+                message.push_str(&cause.to_string());
+                source = cause.source();
+            }
+            eprintln!("parity: {message}");
+            ExitCode::from(2)
+        }
+    }
+}

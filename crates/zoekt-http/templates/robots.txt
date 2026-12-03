@@ -1,0 +1,4 @@
+
+user-agent: *
+disallow: /search
+{# end of template #}
