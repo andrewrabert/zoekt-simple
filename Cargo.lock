@@ -2513,6 +2513,7 @@ dependencies = [
  "form_urlencoded",
  "memchr",
  "regex",
+ "serde",
  "serde_json",
  "thiserror",
  "ureq",

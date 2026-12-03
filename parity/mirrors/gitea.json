@@ -1,0 +1,876 @@
+{
+  "mirror": "gitea",
+  "files": {
+    "token": "tok123\n"
+  },
+  "scenarios": [
+    {
+      "name": "gt-org",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v1/version": {
+          "body": {
+            "json": {
+              "version": "1.21.0"
+            }
+          }
+        },
+        "GET /api/v1/orgs/o": {
+          "body": {
+            "json": {
+              "id": 7,
+              "username": "o"
+            }
+          }
+        },
+        "GET /api/v1/users/u": {
+          "body": {
+            "json": {
+              "id": 8,
+              "login": "u"
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=1&uid=7": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v1/repos/search?exclusive=true&limit=0&page=2&uid=7>; rel=\"next\""
+          },
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "alpha",
+                  "full_name": "o/alpha",
+                  "html_url": "{BASE}/o/alpha",
+                  "clone_url": "{BASE}/git/o/alpha.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "beta",
+                  "full_name": "o/beta",
+                  "html_url": "{BASE}/o/beta",
+                  "clone_url": "{BASE}/git/o/beta.git",
+                  "fork": true,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "gamma",
+                  "full_name": "o/gamma",
+                  "html_url": "{BASE}/o/gamma",
+                  "clone_url": "{BASE}/git/o/gamma.git",
+                  "fork": false,
+                  "archived": true,
+                  "private": true,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "delta",
+                  "full_name": "o/delta",
+                  "html_url": "{BASE}/o/delta",
+                  "clone_url": "{BASE}/git/o/delta.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": true,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=2&uid=7": {
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "eps",
+                  "full_name": "o/eps",
+                  "html_url": "{BASE}/o/eps",
+                  "clone_url": "{BASE}/git/o/eps.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gt-org-filters",
+      "go_args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token",
+        "--forks",
+        "--no_archived",
+        "--name",
+        "^[a-d]",
+        "--exclude",
+        "gamma"
+      ],
+      "rust_args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token",
+        "--forks",
+        "--no-archived",
+        "--name",
+        "^[a-d]",
+        "--exclude",
+        "gamma"
+      ],
+      "routes": {
+        "GET /api/v1/version": {
+          "body": {
+            "json": {
+              "version": "1.21.0"
+            }
+          }
+        },
+        "GET /api/v1/orgs/o": {
+          "body": {
+            "json": {
+              "id": 7,
+              "username": "o"
+            }
+          }
+        },
+        "GET /api/v1/users/u": {
+          "body": {
+            "json": {
+              "id": 8,
+              "login": "u"
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=1&uid=7": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v1/repos/search?exclusive=true&limit=0&page=2&uid=7>; rel=\"next\""
+          },
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "alpha",
+                  "full_name": "o/alpha",
+                  "html_url": "{BASE}/o/alpha",
+                  "clone_url": "{BASE}/git/o/alpha.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "beta",
+                  "full_name": "o/beta",
+                  "html_url": "{BASE}/o/beta",
+                  "clone_url": "{BASE}/git/o/beta.git",
+                  "fork": true,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "gamma",
+                  "full_name": "o/gamma",
+                  "html_url": "{BASE}/o/gamma",
+                  "clone_url": "{BASE}/git/o/gamma.git",
+                  "fork": false,
+                  "archived": true,
+                  "private": true,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "delta",
+                  "full_name": "o/delta",
+                  "html_url": "{BASE}/o/delta",
+                  "clone_url": "{BASE}/git/o/delta.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": true,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=2&uid=7": {
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "eps",
+                  "full_name": "o/eps",
+                  "html_url": "{BASE}/o/eps",
+                  "clone_url": "{BASE}/git/o/eps.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gt-user",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--user",
+        "u",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v1/version": {
+          "body": {
+            "json": {
+              "version": "1.21.0"
+            }
+          }
+        },
+        "GET /api/v1/orgs/o": {
+          "body": {
+            "json": {
+              "id": 7,
+              "username": "o"
+            }
+          }
+        },
+        "GET /api/v1/users/u": {
+          "body": {
+            "json": {
+              "id": 8,
+              "login": "u"
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=1&uid=8": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v1/repos/search?exclusive=true&limit=0&page=2&uid=8>; rel=\"next\""
+          },
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "alpha",
+                  "full_name": "o/alpha",
+                  "html_url": "{BASE}/o/alpha",
+                  "clone_url": "{BASE}/git/o/alpha.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "beta",
+                  "full_name": "o/beta",
+                  "html_url": "{BASE}/o/beta",
+                  "clone_url": "{BASE}/git/o/beta.git",
+                  "fork": true,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "gamma",
+                  "full_name": "o/gamma",
+                  "html_url": "{BASE}/o/gamma",
+                  "clone_url": "{BASE}/git/o/gamma.git",
+                  "fork": false,
+                  "archived": true,
+                  "private": true,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "delta",
+                  "full_name": "o/delta",
+                  "html_url": "{BASE}/o/delta",
+                  "clone_url": "{BASE}/git/o/delta.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": true,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=2&uid=8": {
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "eps",
+                  "full_name": "o/eps",
+                  "html_url": "{BASE}/o/eps",
+                  "clone_url": "{BASE}/git/o/eps.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gt-all",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v1/version": {
+          "body": {
+            "json": {
+              "version": "1.21.0"
+            }
+          }
+        },
+        "GET /api/v1/orgs/o": {
+          "body": {
+            "json": {
+              "id": 7,
+              "username": "o"
+            }
+          }
+        },
+        "GET /api/v1/users/u": {
+          "body": {
+            "json": {
+              "id": 8,
+              "login": "u"
+            }
+          }
+        },
+        "GET /api/v1/repos/search?limit=0&page=1": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v1/repos/search?limit=0&page=2>; rel=\"next\""
+          },
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "alpha",
+                  "full_name": "o/alpha",
+                  "html_url": "{BASE}/o/alpha",
+                  "clone_url": "{BASE}/git/o/alpha.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "beta",
+                  "full_name": "o/beta",
+                  "html_url": "{BASE}/o/beta",
+                  "clone_url": "{BASE}/git/o/beta.git",
+                  "fork": true,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "gamma",
+                  "full_name": "o/gamma",
+                  "html_url": "{BASE}/o/gamma",
+                  "clone_url": "{BASE}/git/o/gamma.git",
+                  "fork": false,
+                  "archived": true,
+                  "private": true,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "delta",
+                  "full_name": "o/delta",
+                  "html_url": "{BASE}/o/delta",
+                  "clone_url": "{BASE}/git/o/delta.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": true,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        },
+        "GET /api/v1/repos/search?limit=0&page=2": {
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "eps",
+                  "full_name": "o/eps",
+                  "html_url": "{BASE}/o/eps",
+                  "clone_url": "{BASE}/git/o/eps.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gt-notoken",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        ""
+      ],
+      "routes": {
+        "GET /api/v1/version": {
+          "body": {
+            "json": {
+              "version": "1.21.0"
+            }
+          }
+        },
+        "GET /api/v1/orgs/o": {
+          "body": {
+            "json": {
+              "id": 7,
+              "username": "o"
+            }
+          }
+        },
+        "GET /api/v1/users/u": {
+          "body": {
+            "json": {
+              "id": 8,
+              "login": "u"
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=1&uid=7": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v1/repos/search?exclusive=true&limit=0&page=2&uid=7>; rel=\"next\""
+          },
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "alpha",
+                  "full_name": "o/alpha",
+                  "html_url": "{BASE}/o/alpha",
+                  "clone_url": "{BASE}/git/o/alpha.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "beta",
+                  "full_name": "o/beta",
+                  "html_url": "{BASE}/o/beta",
+                  "clone_url": "{BASE}/git/o/beta.git",
+                  "fork": true,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "gamma",
+                  "full_name": "o/gamma",
+                  "html_url": "{BASE}/o/gamma",
+                  "clone_url": "{BASE}/git/o/gamma.git",
+                  "fork": false,
+                  "archived": true,
+                  "private": true,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "delta",
+                  "full_name": "o/delta",
+                  "html_url": "{BASE}/o/delta",
+                  "clone_url": "{BASE}/git/o/delta.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": true,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=2&uid=7": {
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "eps",
+                  "full_name": "o/eps",
+                  "html_url": "{BASE}/o/eps",
+                  "clone_url": "{BASE}/git/o/eps.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gt-delete-update",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token",
+        "--delete"
+      ],
+      "existing": [
+        {
+          "path": "o/stale.git",
+          "config": {
+            "zoekt.name": "127.0.0.1/o/stale"
+          }
+        },
+        {
+          "path": "o/alpha.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.gitea-stars": "99"
+          }
+        }
+      ],
+      "routes": {
+        "GET /api/v1/version": {
+          "body": {
+            "json": {
+              "version": "1.21.0"
+            }
+          }
+        },
+        "GET /api/v1/orgs/o": {
+          "body": {
+            "json": {
+              "id": 7,
+              "username": "o"
+            }
+          }
+        },
+        "GET /api/v1/users/u": {
+          "body": {
+            "json": {
+              "id": 8,
+              "login": "u"
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=1&uid=7": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v1/repos/search?exclusive=true&limit=0&page=2&uid=7>; rel=\"next\""
+          },
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "alpha",
+                  "full_name": "o/alpha",
+                  "html_url": "{BASE}/o/alpha",
+                  "clone_url": "{BASE}/git/o/alpha.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "beta",
+                  "full_name": "o/beta",
+                  "html_url": "{BASE}/o/beta",
+                  "clone_url": "{BASE}/git/o/beta.git",
+                  "fork": true,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "gamma",
+                  "full_name": "o/gamma",
+                  "html_url": "{BASE}/o/gamma",
+                  "clone_url": "{BASE}/git/o/gamma.git",
+                  "fork": false,
+                  "archived": true,
+                  "private": true,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                },
+                {
+                  "id": 1,
+                  "name": "delta",
+                  "full_name": "o/delta",
+                  "html_url": "{BASE}/o/delta",
+                  "clone_url": "{BASE}/git/o/delta.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": true,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        },
+        "GET /api/v1/repos/search?exclusive=true&limit=0&page=2&uid=7": {
+          "body": {
+            "json": {
+              "ok": true,
+              "data": [
+                {
+                  "id": 1,
+                  "name": "eps",
+                  "full_name": "o/eps",
+                  "html_url": "{BASE}/o/eps",
+                  "clone_url": "{BASE}/git/o/eps.git",
+                  "fork": false,
+                  "archived": false,
+                  "private": false,
+                  "internal": false,
+                  "stars_count": 4,
+                  "watchers_count": 3,
+                  "forks_count": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gt-org-missing",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v1/version": {
+          "body": {
+            "json": {
+              "version": "1.21.0"
+            }
+          }
+        },
+        "GET /api/v1/orgs/o": {
+          "status": 404,
+          "body": {
+            "json": {
+              "message": "not found"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gt-old-version",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v1/version": {
+          "body": {
+            "json": {
+              "version": "1.0.0"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

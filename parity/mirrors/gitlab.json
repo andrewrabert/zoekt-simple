@@ -1,0 +1,918 @@
+{
+  "mirror": "gitlab",
+  "files": {
+    "token": "tok123\n"
+  },
+  "scenarios": [
+    {
+      "name": "gl-all",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "path_with_namespace": "g/alpha",
+                "name_with_namespace": "g / alpha",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/alpha.git",
+                "web_url": "{BASE}/g/alpha",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 2,
+                "path_with_namespace": "u/mine",
+                "name_with_namespace": "u / mine",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "user"
+                },
+                "http_url_to_repo": "{BASE}/git/u/mine.git",
+                "web_url": "{BASE}/u/mine",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "internal"
+              },
+              {
+                "id": 3,
+                "path_with_namespace": "g/arch",
+                "name_with_namespace": "g / arch",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/arch.git",
+                "web_url": "{BASE}/g/arch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": true,
+                "visibility": "private",
+                "forked_from_project": {
+                  "id": 9
+                }
+              },
+              {
+                "id": 4,
+                "path_with_namespace": "g/nobranch",
+                "name_with_namespace": "g / nobranch",
+                "default_branch": "",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/nobranch.git",
+                "web_url": "{BASE}/g/nobranch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=4": {
+          "body": {
+            "json": [
+              {
+                "id": 5,
+                "path_with_namespace": "g/sub/deep",
+                "name_with_namespace": "g / sub / deep",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/sub/deep.git",
+                "web_url": "{BASE}/g/sub/deep",
+                "star_count": 0,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=5": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-flags",
+      "go_args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token",
+        "--membership",
+        "--public",
+        "--exclude_user",
+        "--no_archived",
+        "--last_activity_after",
+        "2024-02-03",
+        "--name",
+        "alpha|deep",
+        "--exclude",
+        "arch"
+      ],
+      "rust_args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token",
+        "--membership",
+        "--public",
+        "--exclude-user",
+        "--no-archived",
+        "--last-activity-after",
+        "2024-02-03",
+        "--name",
+        "alpha|deep",
+        "--exclude",
+        "arch"
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "path_with_namespace": "g/alpha",
+                "name_with_namespace": "g / alpha",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/alpha.git",
+                "web_url": "{BASE}/g/alpha",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 2,
+                "path_with_namespace": "u/mine",
+                "name_with_namespace": "u / mine",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "user"
+                },
+                "http_url_to_repo": "{BASE}/git/u/mine.git",
+                "web_url": "{BASE}/u/mine",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "internal"
+              },
+              {
+                "id": 3,
+                "path_with_namespace": "g/arch",
+                "name_with_namespace": "g / arch",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/arch.git",
+                "web_url": "{BASE}/g/arch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": true,
+                "visibility": "private",
+                "forked_from_project": {
+                  "id": 9
+                }
+              },
+              {
+                "id": 4,
+                "path_with_namespace": "g/nobranch",
+                "name_with_namespace": "g / nobranch",
+                "default_branch": "",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/nobranch.git",
+                "web_url": "{BASE}/g/nobranch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=4": {
+          "body": {
+            "json": [
+              {
+                "id": 5,
+                "path_with_namespace": "g/sub/deep",
+                "name_with_namespace": "g / sub / deep",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/sub/deep.git",
+                "web_url": "{BASE}/g/sub/deep",
+                "star_count": 0,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=5": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-delete-git-prefix",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token",
+        "--delete"
+      ],
+      "existing": [
+        {
+          "path": "127.0.0.1:{PORT}/g/stale.git",
+          "config": {
+            "zoekt.name": "127.0.0.1/g/stale"
+          }
+        },
+        {
+          "path": "127.0.0.1:{PORT}/g/alpha.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.gitlab-stars": "0"
+          }
+        }
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "path_with_namespace": "g/alpha",
+                "name_with_namespace": "g / alpha",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/alpha.git",
+                "web_url": "{BASE}/g/alpha",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 2,
+                "path_with_namespace": "u/mine",
+                "name_with_namespace": "u / mine",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "user"
+                },
+                "http_url_to_repo": "{BASE}/git/u/mine.git",
+                "web_url": "{BASE}/u/mine",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "internal"
+              },
+              {
+                "id": 3,
+                "path_with_namespace": "g/arch",
+                "name_with_namespace": "g / arch",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/arch.git",
+                "web_url": "{BASE}/g/arch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": true,
+                "visibility": "private",
+                "forked_from_project": {
+                  "id": 9
+                }
+              },
+              {
+                "id": 4,
+                "path_with_namespace": "g/nobranch",
+                "name_with_namespace": "g / nobranch",
+                "default_branch": "",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/nobranch.git",
+                "web_url": "{BASE}/g/nobranch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=4": {
+          "body": {
+            "json": [
+              {
+                "id": 5,
+                "path_with_namespace": "g/sub/deep",
+                "name_with_namespace": "g / sub / deep",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/sub/deep.git",
+                "web_url": "{BASE}/g/sub/deep",
+                "star_count": 0,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=5": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-delete-empty",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token",
+        "--delete"
+      ],
+      "known_difference": "Go panics indexing the empty project list (exit 2); Rust reports an error (exit 1)",
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-baddate",
+      "go_args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token",
+        "--last_activity_after",
+        "2024-13-01"
+      ],
+      "rust_args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token",
+        "--last-activity-after",
+        "2024-13-01"
+      ],
+      "known_difference": "Rust rejects the value while parsing arguments (exit 2, nothing created); Go exits 1 after creating the destination",
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "path_with_namespace": "g/alpha",
+                "name_with_namespace": "g / alpha",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/alpha.git",
+                "web_url": "{BASE}/g/alpha",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 2,
+                "path_with_namespace": "u/mine",
+                "name_with_namespace": "u / mine",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "user"
+                },
+                "http_url_to_repo": "{BASE}/git/u/mine.git",
+                "web_url": "{BASE}/u/mine",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "internal"
+              },
+              {
+                "id": 3,
+                "path_with_namespace": "g/arch",
+                "name_with_namespace": "g / arch",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/arch.git",
+                "web_url": "{BASE}/g/arch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": true,
+                "visibility": "private",
+                "forked_from_project": {
+                  "id": 9
+                }
+              },
+              {
+                "id": 4,
+                "path_with_namespace": "g/nobranch",
+                "name_with_namespace": "g / nobranch",
+                "default_branch": "",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/nobranch.git",
+                "web_url": "{BASE}/g/nobranch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=4": {
+          "body": {
+            "json": [
+              {
+                "id": 5,
+                "path_with_namespace": "g/sub/deep",
+                "name_with_namespace": "g / sub / deep",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/sub/deep.git",
+                "web_url": "{BASE}/g/sub/deep",
+                "star_count": 0,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=5": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-badtoken",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "/nonexistent"
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "path_with_namespace": "g/alpha",
+                "name_with_namespace": "g / alpha",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/alpha.git",
+                "web_url": "{BASE}/g/alpha",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 2,
+                "path_with_namespace": "u/mine",
+                "name_with_namespace": "u / mine",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "user"
+                },
+                "http_url_to_repo": "{BASE}/git/u/mine.git",
+                "web_url": "{BASE}/u/mine",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "internal"
+              },
+              {
+                "id": 3,
+                "path_with_namespace": "g/arch",
+                "name_with_namespace": "g / arch",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/arch.git",
+                "web_url": "{BASE}/g/arch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": true,
+                "visibility": "private",
+                "forked_from_project": {
+                  "id": 9
+                }
+              },
+              {
+                "id": 4,
+                "path_with_namespace": "g/nobranch",
+                "name_with_namespace": "g / nobranch",
+                "default_branch": "",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/nobranch.git",
+                "web_url": "{BASE}/g/nobranch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=4": {
+          "body": {
+            "json": [
+              {
+                "id": 5,
+                "path_with_namespace": "g/sub/deep",
+                "name_with_namespace": "g / sub / deep",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/git/g/sub/deep.git",
+                "web_url": "{BASE}/g/sub/deep",
+                "star_count": 0,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=5": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-401",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "status": 401,
+          "body": {
+            "json": {
+              "message": "401 Unauthorized"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-delete-update",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token",
+        "--delete"
+      ],
+      "existing": [
+        {
+          "path": "127.0.0.1:{PORT}/g/stale.git",
+          "config": {
+            "zoekt.name": "127.0.0.1/g/stale"
+          }
+        },
+        {
+          "path": "127.0.0.1:{PORT}/g/alpha.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.gitlab-stars": "0"
+          }
+        }
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "path_with_namespace": "g/alpha",
+                "name_with_namespace": "g / alpha",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/g/alpha.git",
+                "web_url": "{BASE}/g/alpha",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 2,
+                "path_with_namespace": "u/mine",
+                "name_with_namespace": "u / mine",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "user"
+                },
+                "http_url_to_repo": "{BASE}/u/mine.git",
+                "web_url": "{BASE}/u/mine",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 3,
+                "path_with_namespace": "g/arch",
+                "name_with_namespace": "g / arch",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/g/arch.git",
+                "web_url": "{BASE}/g/arch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": true,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-delete-name",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token",
+        "--delete",
+        "--exclude",
+        "arch"
+      ],
+      "existing": [
+        {
+          "path": "127.0.0.1:{PORT}/g/stale.git",
+          "config": {
+            "zoekt.name": "127.0.0.1/g/stale"
+          }
+        },
+        {
+          "path": "127.0.0.1:{PORT}/g/alpha.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.gitlab-stars": "0"
+          }
+        }
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "path_with_namespace": "g/alpha",
+                "name_with_namespace": "g / alpha",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/g/alpha.git",
+                "web_url": "{BASE}/g/alpha",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 2,
+                "path_with_namespace": "u/mine",
+                "name_with_namespace": "u / mine",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "user"
+                },
+                "http_url_to_repo": "{BASE}/u/mine.git",
+                "web_url": "{BASE}/u/mine",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              },
+              {
+                "id": 3,
+                "path_with_namespace": "g/arch",
+                "name_with_namespace": "g / arch",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/g/arch.git",
+                "web_url": "{BASE}/g/arch",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": true,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-retry",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": [
+          {
+            "status": 503,
+            "body": {
+              "raw": "down"
+            }
+          },
+          {
+            "status": 502,
+            "body": {
+              "raw": "down"
+            }
+          },
+          {
+            "body": {
+              "json": [
+                {
+                  "id": 1,
+                  "path_with_namespace": "g/alpha",
+                  "name_with_namespace": "g / alpha",
+                  "default_branch": "main",
+                  "namespace": {
+                    "kind": "group"
+                  },
+                  "http_url_to_repo": "{BASE}/g/alpha.git",
+                  "web_url": "{BASE}/g/alpha",
+                  "star_count": 3,
+                  "forks_count": 1,
+                  "archived": false,
+                  "visibility": "public"
+                }
+              ]
+            }
+          }
+        ],
+        "GET /api/v4/projects@id_after=1": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gl-rate-limited",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/api/v4/",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v4/projects@id_after=": {
+          "headers": {
+            "Content-Type": "application/json",
+            "RateLimit-Limit": "120"
+          },
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "path_with_namespace": "g/alpha",
+                "name_with_namespace": "g / alpha",
+                "default_branch": "main",
+                "namespace": {
+                  "kind": "group"
+                },
+                "http_url_to_repo": "{BASE}/g/alpha.git",
+                "web_url": "{BASE}/g/alpha",
+                "star_count": 3,
+                "forks_count": 1,
+                "archived": false,
+                "visibility": "public"
+              }
+            ]
+          }
+        },
+        "GET /api/v4/projects@id_after=1": {
+          "headers": {
+            "Content-Type": "application/json",
+            "RateLimit-Limit": "120"
+          },
+          "body": {
+            "json": []
+          }
+        }
+      }
+    }
+  ]
+}

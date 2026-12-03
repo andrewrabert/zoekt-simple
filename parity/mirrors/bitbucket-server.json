@@ -1,0 +1,1236 @@
+{
+  "mirror": "bitbucket-server",
+  "files": {
+    "bbcreds": "bob s3cret\n"
+  },
+  "scenarios": [
+    {
+      "name": "bb-all",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--credentials",
+        "{FILES}/bbcreds"
+      ],
+      "routes": {
+        "GET /rest/api/1.0/repos?limit=1000&start=0": {
+          "body": {
+            "json": {
+              "size": 4,
+              "limit": 1000,
+              "isLastPage": false,
+              "start": 0,
+              "nextPageStart": 4,
+              "values": [
+                {
+                  "slug": "alpha",
+                  "name": "alpha",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/alpha/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/alpha.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/alpha.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "beta",
+                  "name": "beta",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/beta/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/beta.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/beta.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "mine",
+                  "name": "mine",
+                  "project": {
+                    "key": "~BOB",
+                    "type": "PERSONAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/~BOB/repos/mine/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/~bob/mine.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/~bob/mine.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "noclone",
+                  "name": "noclone",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/noclone/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/noclone.git",
+                        "name": "ssh"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=1000": {
+          "body": {
+            "json": {
+              "size": 1,
+              "isLastPage": true,
+              "start": 1000,
+              "values": [
+                {
+                  "slug": "gamma",
+                  "name": "gamma",
+                  "project": {
+                    "key": "Q",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/Q/repos/gamma/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/q/gamma.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/q/gamma.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=2000": {
+          "body": {
+            "json": {
+              "size": 0,
+              "isLastPage": true,
+              "start": 2000,
+              "values": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "bb-project",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--credentials",
+        "{FILES}/bbcreds",
+        "--project",
+        "P"
+      ],
+      "routes": {
+        "GET /rest/api/1.0/projects/P/repos?limit=1000&start=0": {
+          "body": {
+            "json": {
+              "size": 4,
+              "limit": 1000,
+              "isLastPage": false,
+              "start": 0,
+              "nextPageStart": 4,
+              "values": [
+                {
+                  "slug": "alpha",
+                  "name": "alpha",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/alpha/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/alpha.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/alpha.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "beta",
+                  "name": "beta",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/beta/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/beta.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/beta.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "mine",
+                  "name": "mine",
+                  "project": {
+                    "key": "~BOB",
+                    "type": "PERSONAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/~BOB/repos/mine/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/~bob/mine.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/~bob/mine.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "noclone",
+                  "name": "noclone",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/noclone/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/noclone.git",
+                        "name": "ssh"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/projects/P/repos?limit=1000&start=1000": {
+          "body": {
+            "json": {
+              "size": 1,
+              "isLastPage": true,
+              "start": 1000,
+              "values": [
+                {
+                  "slug": "gamma",
+                  "name": "gamma",
+                  "project": {
+                    "key": "Q",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/Q/repos/gamma/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/q/gamma.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/q/gamma.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/projects/P/repos?limit=1000&start=2000": {
+          "body": {
+            "json": {
+              "size": 0,
+              "isLastPage": true,
+              "start": 2000,
+              "values": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "bb-type-personal",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--credentials",
+        "{FILES}/bbcreds",
+        "--type",
+        "PERSONAL"
+      ],
+      "routes": {
+        "GET /rest/api/1.0/repos?limit=1000&start=0": {
+          "body": {
+            "json": {
+              "size": 4,
+              "limit": 1000,
+              "isLastPage": false,
+              "start": 0,
+              "nextPageStart": 4,
+              "values": [
+                {
+                  "slug": "alpha",
+                  "name": "alpha",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/alpha/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/alpha.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/alpha.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "beta",
+                  "name": "beta",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/beta/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/beta.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/beta.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "mine",
+                  "name": "mine",
+                  "project": {
+                    "key": "~BOB",
+                    "type": "PERSONAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/~BOB/repos/mine/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/~bob/mine.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/~bob/mine.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "noclone",
+                  "name": "noclone",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/noclone/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/noclone.git",
+                        "name": "ssh"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=1000": {
+          "body": {
+            "json": {
+              "size": 1,
+              "isLastPage": true,
+              "start": 1000,
+              "values": [
+                {
+                  "slug": "gamma",
+                  "name": "gamma",
+                  "project": {
+                    "key": "Q",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/Q/repos/gamma/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/q/gamma.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/q/gamma.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=2000": {
+          "body": {
+            "json": {
+              "size": 0,
+              "isLastPage": true,
+              "start": 2000,
+              "values": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "bb-type-bad",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--credentials",
+        "{FILES}/bbcreds",
+        "--type",
+        "nope"
+      ],
+      "known_difference": "Rust rejects the value while parsing arguments (exit 2, nothing created); Go exits 1 after creating the destination",
+      "routes": {
+        "GET /rest/api/1.0/repos?limit=1000&start=0": {
+          "body": {
+            "json": {
+              "size": 4,
+              "limit": 1000,
+              "isLastPage": false,
+              "start": 0,
+              "nextPageStart": 4,
+              "values": [
+                {
+                  "slug": "alpha",
+                  "name": "alpha",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/alpha/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/alpha.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/alpha.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "beta",
+                  "name": "beta",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/beta/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/beta.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/beta.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "mine",
+                  "name": "mine",
+                  "project": {
+                    "key": "~BOB",
+                    "type": "PERSONAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/~BOB/repos/mine/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/~bob/mine.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/~bob/mine.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "noclone",
+                  "name": "noclone",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/noclone/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/noclone.git",
+                        "name": "ssh"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=1000": {
+          "body": {
+            "json": {
+              "size": 1,
+              "isLastPage": true,
+              "start": 1000,
+              "values": [
+                {
+                  "slug": "gamma",
+                  "name": "gamma",
+                  "project": {
+                    "key": "Q",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/Q/repos/gamma/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/q/gamma.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/q/gamma.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=2000": {
+          "body": {
+            "json": {
+              "size": 0,
+              "isLastPage": true,
+              "start": 2000,
+              "values": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "bb-name",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--credentials",
+        "{FILES}/bbcreds",
+        "--name",
+        "a",
+        "--exclude",
+        "^g"
+      ],
+      "routes": {
+        "GET /rest/api/1.0/repos?limit=1000&start=0": {
+          "body": {
+            "json": {
+              "size": 4,
+              "limit": 1000,
+              "isLastPage": false,
+              "start": 0,
+              "nextPageStart": 4,
+              "values": [
+                {
+                  "slug": "alpha",
+                  "name": "alpha",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/alpha/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/alpha.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/alpha.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "beta",
+                  "name": "beta",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/beta/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/beta.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/beta.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "mine",
+                  "name": "mine",
+                  "project": {
+                    "key": "~BOB",
+                    "type": "PERSONAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/~BOB/repos/mine/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/~bob/mine.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/~bob/mine.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "noclone",
+                  "name": "noclone",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/noclone/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/noclone.git",
+                        "name": "ssh"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=1000": {
+          "body": {
+            "json": {
+              "size": 1,
+              "isLastPage": true,
+              "start": 1000,
+              "values": [
+                {
+                  "slug": "gamma",
+                  "name": "gamma",
+                  "project": {
+                    "key": "Q",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/Q/repos/gamma/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/q/gamma.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/q/gamma.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=2000": {
+          "body": {
+            "json": {
+              "size": 0,
+              "isLastPage": true,
+              "start": 2000,
+              "values": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "bb-delete-update",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--credentials",
+        "{FILES}/bbcreds",
+        "--delete"
+      ],
+      "existing": [
+        {
+          "path": "127.0.0.1:{PORT}/P/stale.git",
+          "config": {
+            "zoekt.name": "127.0.0.1:{PORT}/P/stale"
+          }
+        },
+        {
+          "path": "127.0.0.1:{PORT}/P/alpha.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.web-url": "old"
+          }
+        }
+      ],
+      "routes": {
+        "GET /rest/api/1.0/repos?limit=1000&start=0": {
+          "body": {
+            "json": {
+              "size": 4,
+              "limit": 1000,
+              "isLastPage": false,
+              "start": 0,
+              "nextPageStart": 4,
+              "values": [
+                {
+                  "slug": "alpha",
+                  "name": "alpha",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/alpha/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/alpha.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/alpha.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "beta",
+                  "name": "beta",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/beta/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/beta.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/beta.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "mine",
+                  "name": "mine",
+                  "project": {
+                    "key": "~BOB",
+                    "type": "PERSONAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/~BOB/repos/mine/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/~bob/mine.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/~bob/mine.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "noclone",
+                  "name": "noclone",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/noclone/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/noclone.git",
+                        "name": "ssh"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=1000": {
+          "body": {
+            "json": {
+              "size": 1,
+              "isLastPage": true,
+              "start": 1000,
+              "values": [
+                {
+                  "slug": "gamma",
+                  "name": "gamma",
+                  "project": {
+                    "key": "Q",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/Q/repos/gamma/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/q/gamma.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/q/gamma.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=2000": {
+          "body": {
+            "json": {
+              "size": 0,
+              "isLastPage": true,
+              "start": 2000,
+              "values": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "bb-nocreds",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--credentials",
+        ""
+      ],
+      "routes": {
+        "GET /rest/api/1.0/repos?limit=1000&start=0": {
+          "body": {
+            "json": {
+              "size": 4,
+              "limit": 1000,
+              "isLastPage": false,
+              "start": 0,
+              "nextPageStart": 4,
+              "values": [
+                {
+                  "slug": "alpha",
+                  "name": "alpha",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/alpha/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/alpha.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/alpha.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "beta",
+                  "name": "beta",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/beta/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/beta.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/p/beta.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "mine",
+                  "name": "mine",
+                  "project": {
+                    "key": "~BOB",
+                    "type": "PERSONAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/~BOB/repos/mine/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/~bob/mine.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/~bob/mine.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "slug": "noclone",
+                  "name": "noclone",
+                  "project": {
+                    "key": "P",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/P/repos/noclone/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/p/noclone.git",
+                        "name": "ssh"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=1000": {
+          "body": {
+            "json": {
+              "size": 1,
+              "isLastPage": true,
+              "start": 1000,
+              "values": [
+                {
+                  "slug": "gamma",
+                  "name": "gamma",
+                  "project": {
+                    "key": "Q",
+                    "type": "NORMAL"
+                  },
+                  "links": {
+                    "self": [
+                      {
+                        "href": "{BASE}/projects/Q/repos/gamma/browse"
+                      }
+                    ],
+                    "clone": [
+                      {
+                        "href": "ssh://git@{HOSTPORT}/q/gamma.git",
+                        "name": "ssh"
+                      },
+                      {
+                        "href": "http://bob@{HOSTPORT}/git/q/gamma.git",
+                        "name": "http"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "GET /rest/api/1.0/repos?limit=1000&start=2000": {
+          "body": {
+            "json": {
+              "size": 0,
+              "isLastPage": true,
+              "start": 2000,
+              "values": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "bb-error",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--credentials",
+        "{FILES}/bbcreds"
+      ],
+      "routes": {
+        "GET /rest/api/1.0/repos?limit=1000&start=0": {
+          "status": 401,
+          "body": {
+            "json": {
+              "errors": [
+                {
+                  "message": "no"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

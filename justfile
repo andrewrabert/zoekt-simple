@@ -91,6 +91,13 @@ parity *args: go-build
     cargo build --release --package zoekt-simple --package parity
     ./target/release/parity --left "build/zoekt-server" --right "target/release/zoekt-simple server" "$@"
 
+# Compare the Go and Rust mirror commands against a mock code host
+[group: 'check']
+[positional-arguments]
+mirror-parity *args: go-build
+    cargo build --release --package zoekt-simple --package parity
+    ./target/release/mirror-parity "$@"
+
 # Build the Docker image
 [group: "docker"]
 docker-build tag="zoekt-simple:latest":

@@ -1,0 +1,903 @@
+{
+  "mirror": "github",
+  "files": {
+    "token": "tok123\n"
+  },
+  "scenarios": [
+    {
+      "name": "gh-org",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v3/orgs/o/repos": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v3/orgs/o/repos?page=2>; rel=\"next\""
+          },
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "alpha",
+                "full_name": "o/alpha",
+                "html_url": "{BASE}/o/alpha",
+                "clone_url": "{BASE}/git/o/alpha.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2,
+                "subscribers_count": 3
+              },
+              {
+                "id": 1,
+                "name": "beta",
+                "full_name": "o/beta",
+                "html_url": "{BASE}/o/beta",
+                "clone_url": "{BASE}/git/o/beta.git",
+                "fork": true,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "gamma",
+                "full_name": "o/gamma",
+                "html_url": "{BASE}/o/gamma",
+                "clone_url": "{BASE}/git/o/gamma.git",
+                "fork": false,
+                "archived": true,
+                "private": true,
+                "visibility": "private",
+                "topics": [
+                  "old",
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "delta",
+                "full_name": "o/delta",
+                "html_url": "{BASE}/o/delta",
+                "clone_url": "{BASE}/git/o/delta.git",
+                "visibility": "internal",
+                "topics": [],
+                "archived": false
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=2": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "eps.ilon",
+                "full_name": "o/eps.ilon",
+                "html_url": "{BASE}/o/eps.ilon",
+                "clone_url": "{BASE}/git/o/eps.ilon.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "x"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gh-org-filters",
+      "go_args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token",
+        "--forks",
+        "--no_archived",
+        "--topic",
+        "search",
+        "--topic",
+        "x",
+        "--exclude_topic",
+        "old",
+        "--visibility",
+        "public",
+        "--visibility",
+        "internal"
+      ],
+      "rust_args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token",
+        "--forks",
+        "--no-archived",
+        "--topic",
+        "search",
+        "--topic",
+        "x",
+        "--exclude-topic",
+        "old",
+        "--visibility",
+        "public",
+        "--visibility",
+        "internal"
+      ],
+      "routes": {
+        "GET /api/v3/orgs/o/repos": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v3/orgs/o/repos?page=2>; rel=\"next\""
+          },
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "alpha",
+                "full_name": "o/alpha",
+                "html_url": "{BASE}/o/alpha",
+                "clone_url": "{BASE}/git/o/alpha.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2,
+                "subscribers_count": 3
+              },
+              {
+                "id": 1,
+                "name": "beta",
+                "full_name": "o/beta",
+                "html_url": "{BASE}/o/beta",
+                "clone_url": "{BASE}/git/o/beta.git",
+                "fork": true,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "gamma",
+                "full_name": "o/gamma",
+                "html_url": "{BASE}/o/gamma",
+                "clone_url": "{BASE}/git/o/gamma.git",
+                "fork": false,
+                "archived": true,
+                "private": true,
+                "visibility": "private",
+                "topics": [
+                  "old",
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "delta",
+                "full_name": "o/delta",
+                "html_url": "{BASE}/o/delta",
+                "clone_url": "{BASE}/git/o/delta.git",
+                "visibility": "internal",
+                "topics": [],
+                "archived": false
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=2": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "eps.ilon",
+                "full_name": "o/eps.ilon",
+                "html_url": "{BASE}/o/eps.ilon",
+                "clone_url": "{BASE}/git/o/eps.ilon.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "x"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gh-org-name",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token",
+        "--name",
+        "^(alpha|eps)",
+        "--exclude",
+        "ilon"
+      ],
+      "routes": {
+        "GET /api/v3/orgs/o/repos": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v3/orgs/o/repos?page=2>; rel=\"next\""
+          },
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "alpha",
+                "full_name": "o/alpha",
+                "html_url": "{BASE}/o/alpha",
+                "clone_url": "{BASE}/git/o/alpha.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2,
+                "subscribers_count": 3
+              },
+              {
+                "id": 1,
+                "name": "beta",
+                "full_name": "o/beta",
+                "html_url": "{BASE}/o/beta",
+                "clone_url": "{BASE}/git/o/beta.git",
+                "fork": true,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "gamma",
+                "full_name": "o/gamma",
+                "html_url": "{BASE}/o/gamma",
+                "clone_url": "{BASE}/git/o/gamma.git",
+                "fork": false,
+                "archived": true,
+                "private": true,
+                "visibility": "private",
+                "topics": [
+                  "old",
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "delta",
+                "full_name": "o/delta",
+                "html_url": "{BASE}/o/delta",
+                "clone_url": "{BASE}/git/o/delta.git",
+                "visibility": "internal",
+                "topics": [],
+                "archived": false
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=2": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "eps.ilon",
+                "full_name": "o/eps.ilon",
+                "html_url": "{BASE}/o/eps.ilon",
+                "clone_url": "{BASE}/git/o/eps.ilon.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "x"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gh-user",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--user",
+        "u",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v3/users/u/repos": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v3/users/u/repos?page=2>; rel=\"next\""
+          },
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "alpha",
+                "full_name": "o/alpha",
+                "html_url": "{BASE}/o/alpha",
+                "clone_url": "{BASE}/git/o/alpha.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2,
+                "subscribers_count": 3
+              },
+              {
+                "id": 1,
+                "name": "beta",
+                "full_name": "o/beta",
+                "html_url": "{BASE}/o/beta",
+                "clone_url": "{BASE}/git/o/beta.git",
+                "fork": true,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "gamma",
+                "full_name": "o/gamma",
+                "html_url": "{BASE}/o/gamma",
+                "clone_url": "{BASE}/git/o/gamma.git",
+                "fork": false,
+                "archived": true,
+                "private": true,
+                "visibility": "private",
+                "topics": [
+                  "old",
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "delta",
+                "full_name": "o/delta",
+                "html_url": "{BASE}/o/delta",
+                "clone_url": "{BASE}/git/o/delta.git",
+                "visibility": "internal",
+                "topics": [],
+                "archived": false
+              }
+            ]
+          }
+        },
+        "GET /api/v3/users/u/repos?page=2": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "eps.ilon",
+                "full_name": "o/eps.ilon",
+                "html_url": "{BASE}/o/eps.ilon",
+                "clone_url": "{BASE}/git/o/eps.ilon.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "x"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              }
+            ]
+          }
+        },
+        "GET /api/v3/users/u/repos?page=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gh-authuser",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v3/user/repos": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v3/user/repos?page=2>; rel=\"next\""
+          },
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "alpha",
+                "full_name": "o/alpha",
+                "html_url": "{BASE}/o/alpha",
+                "clone_url": "{BASE}/git/o/alpha.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2,
+                "subscribers_count": 3
+              },
+              {
+                "id": 1,
+                "name": "beta",
+                "full_name": "o/beta",
+                "html_url": "{BASE}/o/beta",
+                "clone_url": "{BASE}/git/o/beta.git",
+                "fork": true,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "gamma",
+                "full_name": "o/gamma",
+                "html_url": "{BASE}/o/gamma",
+                "clone_url": "{BASE}/git/o/gamma.git",
+                "fork": false,
+                "archived": true,
+                "private": true,
+                "visibility": "private",
+                "topics": [
+                  "old",
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "delta",
+                "full_name": "o/delta",
+                "html_url": "{BASE}/o/delta",
+                "clone_url": "{BASE}/git/o/delta.git",
+                "visibility": "internal",
+                "topics": [],
+                "archived": false
+              }
+            ]
+          }
+        },
+        "GET /api/v3/user/repos?page=2": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "eps.ilon",
+                "full_name": "o/eps.ilon",
+                "html_url": "{BASE}/o/eps.ilon",
+                "clone_url": "{BASE}/git/o/eps.ilon.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "x"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              }
+            ]
+          }
+        },
+        "GET /api/v3/user/repos?page=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gh-unauth",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o"
+      ],
+      "routes": {
+        "GET /api/v3/orgs/o/repos": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v3/orgs/o/repos?page=2>; rel=\"next\""
+          },
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "alpha",
+                "full_name": "o/alpha",
+                "html_url": "{BASE}/o/alpha",
+                "clone_url": "{BASE}/git/o/alpha.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2,
+                "subscribers_count": 3
+              },
+              {
+                "id": 1,
+                "name": "beta",
+                "full_name": "o/beta",
+                "html_url": "{BASE}/o/beta",
+                "clone_url": "{BASE}/git/o/beta.git",
+                "fork": true,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "gamma",
+                "full_name": "o/gamma",
+                "html_url": "{BASE}/o/gamma",
+                "clone_url": "{BASE}/git/o/gamma.git",
+                "fork": false,
+                "archived": true,
+                "private": true,
+                "visibility": "private",
+                "topics": [
+                  "old",
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "delta",
+                "full_name": "o/delta",
+                "html_url": "{BASE}/o/delta",
+                "clone_url": "{BASE}/git/o/delta.git",
+                "visibility": "internal",
+                "topics": [],
+                "archived": false
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=2": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "eps.ilon",
+                "full_name": "o/eps.ilon",
+                "html_url": "{BASE}/o/eps.ilon",
+                "clone_url": "{BASE}/git/o/eps.ilon.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "x"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gh-delete-update",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token",
+        "--delete"
+      ],
+      "existing": [
+        {
+          "path": "127.0.0.1:{PORT}/o/stale.git",
+          "config": {
+            "zoekt.name": "127.0.0.1/o/stale"
+          }
+        },
+        {
+          "path": "127.0.0.1:{PORT}/other/keep.git"
+        },
+        {
+          "path": "127.0.0.1:{PORT}/o/alpha.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.github-stars": "99",
+            "zoekt.extra": "keep"
+          }
+        }
+      ],
+      "routes": {
+        "GET /api/v3/orgs/o/repos": {
+          "headers": {
+            "Content-Type": "application/json",
+            "Link": "<{BASE}/api/v3/orgs/o/repos?page=2>; rel=\"next\""
+          },
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "alpha",
+                "full_name": "o/alpha",
+                "html_url": "{BASE}/o/alpha",
+                "clone_url": "{BASE}/git/o/alpha.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2,
+                "subscribers_count": 3
+              },
+              {
+                "id": 1,
+                "name": "beta",
+                "full_name": "o/beta",
+                "html_url": "{BASE}/o/beta",
+                "clone_url": "{BASE}/git/o/beta.git",
+                "fork": true,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "gamma",
+                "full_name": "o/gamma",
+                "html_url": "{BASE}/o/gamma",
+                "clone_url": "{BASE}/git/o/gamma.git",
+                "fork": false,
+                "archived": true,
+                "private": true,
+                "visibility": "private",
+                "topics": [
+                  "old",
+                  "search"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              },
+              {
+                "id": 1,
+                "name": "delta",
+                "full_name": "o/delta",
+                "html_url": "{BASE}/o/delta",
+                "clone_url": "{BASE}/git/o/delta.git",
+                "visibility": "internal",
+                "topics": [],
+                "archived": false
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=2": {
+          "body": {
+            "json": [
+              {
+                "id": 1,
+                "name": "eps.ilon",
+                "full_name": "o/eps.ilon",
+                "html_url": "{BASE}/o/eps.ilon",
+                "clone_url": "{BASE}/git/o/eps.ilon.git",
+                "fork": false,
+                "archived": false,
+                "private": false,
+                "visibility": "public",
+                "topics": [
+                  "x"
+                ],
+                "stargazers_count": 5,
+                "watchers_count": 6,
+                "forks_count": 2
+              }
+            ]
+          }
+        },
+        "GET /api/v3/orgs/o/repos?page=3": {
+          "body": {
+            "json": []
+          }
+        }
+      }
+    },
+    {
+      "name": "gh-error",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v3/orgs/o/repos": {
+          "status": 500,
+          "body": {
+            "json": {
+              "message": "boom"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "gh-badjson",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--url",
+        "{BASE}/",
+        "--org",
+        "o",
+        "--token",
+        "{FILES}/token"
+      ],
+      "routes": {
+        "GET /api/v3/orgs/o/repos": {
+          "body": {
+            "raw": "{not json"
+          }
+        }
+      }
+    }
+  ]
+}
