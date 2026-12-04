@@ -2,3 +2,5 @@
 /config.yaml
 /data/
 /.env
+/target/
+/parity-out/

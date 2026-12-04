@@ -1,0 +1,867 @@
+{
+  "mirror": "gerrit",
+  "files": {
+    "gcreds": "bob:s3cret\n",
+    "gcreds-bad": "nocolon\n"
+  },
+  "scenarios": [
+    {
+      "name": "ge-anon",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-active",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--active",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-project-format",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--repo-name-format",
+        "project",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-bad-format",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--repo-name-format",
+        "nope",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "known_difference": "Rust rejects the value while parsing arguments (exit 2, nothing created); Go exits 1 after creating the destination",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-meta",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--fetch-meta-config",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-filter",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--name",
+        "o",
+        "--exclude",
+        "hidden",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-delete-update",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--delete",
+        "{BASE}/"
+      ],
+      "existing": [
+        {
+          "path": "127.0.0.1:{PORT}/stale.git",
+          "config": {
+            "zoekt.name": "127.0.0.1:{PORT}/stale"
+          }
+        },
+        {
+          "path": "127.0.0.1:{PORT}/two.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.archived": "0"
+          }
+        }
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-noscheme",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "ssh": {
+                    "url": "ssh://x/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-creds",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--http-credentials",
+        "{FILES}/gcreds",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /a/config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /a/projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /a/projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /a/projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        },
+        "GET /a/accounts/self": {
+          "body": {
+            "xssi": {
+              "name": "bob"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-creds-missing",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--http-credentials",
+        "/nonexistent",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-creds-bad",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--http-credentials",
+        "{FILES}/gcreds-bad",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-info-error",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /config/server/info": {
+          "status": 500,
+          "body": {
+            "raw": "x"
+          }
+        }
+      }
+    },
+    {
+      "name": "ge-anon-scheme",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--http-credentials",
+        "{FILES}/gcreds",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /a/config/server/info": {
+          "body": {
+            "xssi": {
+              "download": {
+                "schemes": {
+                  "anonymous http": {
+                    "url": "{BASE}/${project}",
+                    "is_auth_required": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "GET /a/projects/?S=0": {
+          "body": {
+            "xssi": {
+              "p/one": {
+                "id": "p%2Fone",
+                "state": "ACTIVE",
+                "web_links": [
+                  {
+                    "name": "browse",
+                    "url": "/plugins/gitiles/p/one"
+                  }
+                ]
+              },
+              "two": {
+                "id": "two",
+                "state": "READ_ONLY",
+                "web_links": [
+                  {
+                    "name": "other",
+                    "url": "https://x.example/two"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "GET /a/projects/?S=2": {
+          "body": {
+            "xssi": {
+              "hidden": {
+                "id": "hidden",
+                "state": "HIDDEN"
+              }
+            }
+          }
+        },
+        "GET /a/projects/?S=3": {
+          "body": {
+            "xssi": {}
+          }
+        },
+        "GET /a/accounts/self": {
+          "body": {
+            "xssi": {
+              "name": "bob"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

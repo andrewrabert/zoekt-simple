@@ -1,0 +1,405 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use zoekt_index::GoSort;
+
+use super::{CliOutputMode, When};
+use crate::result_page::json::{JsonText, ResultPageJson};
+use crate::result_page::{LineRanges, LineText, NumberedLine, PageResults, ResultPage, ResultPath};
+
+const ANSI_MAGENTA: &[u8] = b"\x1b[35m";
+const ANSI_GREEN: &[u8] = b"\x1b[32m";
+const ANSI_BOLD_RED: &[u8] = b"\x1b[1;31m";
+const ANSI_RESET: &[u8] = b"\x1b[0m";
+
+/// Whether stdout is a character device (Go isTerminal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stdout {
+    Terminal,
+    Redirected,
+}
+
+/// Whether NO_COLOR is set to a non-empty value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoColor {
+    Set,
+    Unset,
+}
+
+/// How search results are written (Go formatJSON, formatPlain or
+/// formatRipgrep).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SearchOutput {
+    Json(super::CliOutputMode),
+    Plain(PlainListing),
+    Ripgrep(RipgrepFormat),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlainListing {
+    Repos,
+    Paths,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RipgrepFormat {
+    layout: Layout,
+    position: Position,
+    palette: Palette,
+    listing: Listing,
+    gaps: GapMarkers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Heading,
+    Inline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Position {
+    Hidden,
+    Line,
+    Column,
+    LineAndColumn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Palette {
+    Ansi,
+    Plain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Listing {
+    Matches,
+    FilesOnly,
+}
+
+/// The output flags, before the terminal and NO_COLOR are consulted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OutputChoices {
+    pub(crate) encoding: Encoding,
+    pub(crate) line_format: LineFormat,
+    pub(crate) position: Position,
+    pub(crate) listing: Listing,
+    pub(crate) color: super::When,
+    pub(crate) heading: super::When,
+    pub(crate) gaps: GapMarkers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Encoding {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineFormat {
+    Ripgrep,
+    Vimgrep,
+}
+
+/// Whether "--" separates non-adjacent context groups (only with context
+/// lines).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GapMarkers {
+    Shown,
+    Hidden,
+}
+
+impl SearchOutput {
+    pub(crate) fn new(
+        choices: OutputChoices,
+        mode: CliOutputMode,
+        stdout: Stdout,
+        no_color: NoColor,
+    ) -> SearchOutput {
+        if choices.encoding == Encoding::Json {
+            return SearchOutput::Json(mode);
+        }
+        match mode {
+            CliOutputMode::Repos => return SearchOutput::Plain(PlainListing::Repos),
+            CliOutputMode::Files => return SearchOutput::Plain(PlainListing::Paths),
+            CliOutputMode::Lines | CliOutputMode::Unrecognized => {}
+        }
+        let vimgrep = choices.line_format == LineFormat::Vimgrep;
+        let heading = match choices.heading {
+            When::Always => true,
+            When::Auto => stdout == Stdout::Terminal && !vimgrep,
+            When::Never => false,
+        };
+        let color = match choices.color {
+            When::Always => true,
+            When::Auto => stdout == Stdout::Terminal && no_color == NoColor::Unset,
+            When::Never => false,
+        };
+        SearchOutput::Ripgrep(RipgrepFormat {
+            layout: if heading && !vimgrep {
+                Layout::Heading
+            } else {
+                Layout::Inline
+            },
+            position: choices.position,
+            palette: if color { Palette::Ansi } else { Palette::Plain },
+            listing: choices.listing,
+            gaps: choices.gaps,
+        })
+    }
+
+    /// The search output without its final newline.
+    pub(crate) fn render(&self, result: &zoekt_index::SearchResult) -> Vec<u8> {
+        let files: &[zoekt_index::FileMatch] = &result.files;
+        match self {
+            SearchOutput::Json(mode) => Self::json(&Self::page(*mode, result)),
+            SearchOutput::Plain(PlainListing::Repos) => {
+                let repos: BTreeSet<&[u8]> = files
+                    .iter()
+                    .map(|file| file.repository.0.as_bytes())
+                    .collect();
+                repos.into_iter().collect::<Vec<_>>().join(&b'\n')
+            }
+            SearchOutput::Plain(PlainListing::Paths) => {
+                let paths: BTreeSet<Vec<u8>> = files.iter().map(Self::slash_path).collect();
+                paths.into_iter().collect::<Vec<_>>().join(&b'\n')
+            }
+            SearchOutput::Ripgrep(format) => format.render(files),
+        }
+    }
+
+    /// The repository list output without its final newline; `repos` is
+    /// already sorted.
+    pub(crate) fn render_repo_list(&self, repos: &[zoekt_index::RepoName]) -> Vec<u8> {
+        match self {
+            SearchOutput::Json(_) => {
+                let names = repos.iter().map(ResultPath::from).collect();
+                Self::json(&ResultPage::new(
+                    repos.len(),
+                    repos.len(),
+                    PageResults::Names(names),
+                ))
+            }
+            SearchOutput::Plain(_) | SearchOutput::Ripgrep(_) => repos
+                .iter()
+                .map(|repo| repo.0.as_bytes())
+                .collect::<Vec<_>>()
+                .join(&b'\n'),
+        }
+    }
+
+    /// Go formatJSON's envelope: repos and files list unique sorted names,
+    /// other modes group the matched lines of each file into ranges.
+    fn page(mode: CliOutputMode, result: &zoekt_index::SearchResult) -> ResultPage {
+        let files: &[zoekt_index::FileMatch] = &result.files;
+        let total = match result.stats.file_count {
+            0 => files.len(),
+            count => count,
+        };
+        let results = match mode {
+            CliOutputMode::Repos => {
+                let repos: BTreeSet<ResultPath> = files
+                    .iter()
+                    .map(|file| ResultPath::from(&file.repository))
+                    .collect();
+                PageResults::Names(repos.into_iter().collect())
+            }
+            CliOutputMode::Files => {
+                let names: BTreeSet<ResultPath> = files.iter().map(ResultPath::from).collect();
+                PageResults::Names(names.into_iter().collect())
+            }
+            CliOutputMode::Lines | CliOutputMode::Unrecognized => {
+                let mut grouped: BTreeMap<ResultPath, Vec<NumberedLine>> = BTreeMap::new();
+                for file in files {
+                    let lines = grouped.entry(ResultPath::from(file)).or_default();
+                    if let zoekt_index::Matches::Lines(matches) = &file.matches {
+                        lines.extend(matches.iter().map(|line| NumberedLine {
+                            number: i64::from(line.line_number.0),
+                            text: LineText::from(line.line.as_slice()),
+                        }));
+                    }
+                }
+                PageResults::Lines(
+                    grouped
+                        .into_iter()
+                        .filter(|(_, lines)| !lines.is_empty())
+                        .map(|(path, lines)| (path, lines.into_iter().collect::<LineRanges>()))
+                        .collect(),
+                )
+            }
+        };
+        ResultPage::new(total, files.len(), results)
+    }
+
+    /// The envelope as compact JSON.
+    fn json(page: &ResultPage) -> Vec<u8> {
+        JsonText(&ResultPageJson::from(page))
+            .to_string()
+            .into_bytes()
+    }
+
+    /// Go `f.Repository + "/" + f.FileName`.
+    fn slash_path(file: &zoekt_index::FileMatch) -> Vec<u8> {
+        let mut path = file.repository.0.as_bytes().to_vec();
+        path.push(b'/');
+        path.extend_from_slice(file.file_name.as_bytes());
+        path
+    }
+}
+
+impl RipgrepFormat {
+    /// Go formatRipgrep, without the final newline.
+    fn render(&self, files: &[zoekt_index::FileMatch]) -> Vec<u8> {
+        let styled = |content: &[u8], code: &[u8]| -> Vec<u8> {
+            match self.palette {
+                Palette::Plain => content.to_vec(),
+                Palette::Ansi => [code, content, ANSI_RESET].concat(),
+            }
+        };
+
+        if self.listing == Listing::FilesOnly {
+            return files
+                .iter()
+                .map(|file| styled(&SearchOutput::slash_path(file), ANSI_MAGENTA))
+                .collect::<Vec<_>>()
+                .join(&b'\n');
+        }
+
+        let heading = self.layout == Layout::Heading;
+        let (show_line, show_column) = match self.position {
+            Position::Hidden => (false, false),
+            Position::Line => (true, false),
+            Position::Column => (false, true),
+            Position::LineAndColumn => (true, true),
+        };
+
+        // Go decodeBase64 then TrimRight "\n".
+        let trim_newlines = |bytes: &[u8]| -> Vec<u8> {
+            let end = bytes
+                .iter()
+                .rposition(|&byte| byte != b'\n')
+                .map_or(0, |last| last + 1);
+            bytes[..end].to_vec()
+        };
+        // Go decodeContext.
+        let context_lines = |side: &zoekt_index::SurroundingLines| -> Vec<Vec<u8>> {
+            let zoekt_index::SurroundingLines::Lines(content) = side else {
+                return Vec::new();
+            };
+            let decoded = trim_newlines(content);
+            if decoded.is_empty() {
+                return Vec::new();
+            }
+            decoded
+                .split(|&byte| byte == b'\n')
+                .map(<[u8]>::to_vec)
+                .collect()
+        };
+        let context_line = |path: &[u8], number: i64, text: &[u8]| -> Vec<u8> {
+            let number = styled(number.to_string().as_bytes(), ANSI_GREEN);
+            match (heading, show_line) {
+                (true, true) => [number.as_slice(), &b"-"[..], text].concat(),
+                (true, false) => text.to_vec(),
+                (false, true) => [path, &b"-"[..], number.as_slice(), &b"-"[..], text].concat(),
+                (false, false) => [path, &b"-"[..], text].concat(),
+            }
+        };
+        let match_line = |path: &[u8], number: i64, column: i64, highlighted: &[u8]| -> Vec<u8> {
+            let mut parts: Vec<Vec<u8>> = Vec::new();
+            if !heading {
+                parts.push(path.to_vec());
+            }
+            match (show_line, show_column) {
+                (true, true) => {
+                    parts.push(styled(format!("{number}:{column}").as_bytes(), ANSI_GREEN))
+                }
+                (true, false) => parts.push(styled(number.to_string().as_bytes(), ANSI_GREEN)),
+                (false, true) => parts.push(styled(column.to_string().as_bytes(), ANSI_GREEN)),
+                (false, false) => {}
+            }
+            if parts.is_empty() {
+                return highlighted.to_vec();
+            }
+            let mut line = parts.join(&b':');
+            line.push(b':');
+            line.extend_from_slice(highlighted);
+            line
+        };
+        // Go highlightLine. Fragment offsets past the line are clamped where
+        // Go would panic on the slice.
+        let highlight = |text: &[u8], line: &zoekt_index::LineMatch| -> Vec<u8> {
+            if self.palette == Palette::Plain {
+                return text.to_vec();
+            }
+            let mut fragments: Vec<&zoekt_index::LineFragmentMatch> =
+                line.line_fragments.iter().collect();
+            fragments.go_sort_by(|a, b| a.line_offset.cmp(&b.line_offset));
+            let mut out = Vec::with_capacity(text.len());
+            let mut pos = 0usize;
+            for fragment in fragments {
+                let start = (fragment.line_offset.0 as usize).min(text.len());
+                if start > pos {
+                    out.extend_from_slice(&text[pos..start]);
+                }
+                out.extend_from_slice(ANSI_BOLD_RED);
+                let end = (start + fragment.match_length.0 as usize).min(text.len());
+                out.extend_from_slice(&text[start..end]);
+                out.extend_from_slice(ANSI_RESET);
+                pos = end;
+            }
+            if pos < text.len() {
+                out.extend_from_slice(&text[pos..]);
+            }
+            out
+        };
+
+        let mut output: Vec<Vec<u8>> = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            let matches: &[zoekt_index::LineMatch] = match &file.matches {
+                zoekt_index::Matches::Lines(matches) => matches,
+                zoekt_index::Matches::Chunks(_) => &[],
+            };
+            if matches.is_empty() {
+                continue;
+            }
+
+            let path = styled(&SearchOutput::slash_path(file), ANSI_MAGENTA);
+            if heading {
+                if index > 0 {
+                    output.push(Vec::new());
+                }
+                output.push(path.clone());
+            }
+
+            let mut sorted: Vec<&zoekt_index::LineMatch> = matches.iter().collect();
+            sorted.go_sort_by(|a, b| a.line_number.cmp(&b.line_number));
+
+            let mut last_end: Option<i64> = None;
+            for line in sorted {
+                let number = i64::from(line.line_number.0);
+                let column = match (show_column, line.line_fragments.first()) {
+                    (false, _) => 0,
+                    (true, Some(fragment)) => i64::from(fragment.line_offset.0) + 1,
+                    (true, None) => 1,
+                };
+                let before = context_lines(&line.before);
+                let after = context_lines(&line.after);
+
+                let first = number - before.len() as i64;
+                if let (GapMarkers::Shown, Some(last)) = (self.gaps, last_end)
+                    && first > last + 1
+                {
+                    output.push(b"--".to_vec());
+                }
+                for (offset, text) in before.iter().enumerate() {
+                    output.push(context_line(&path, first + offset as i64, text));
+                }
+                let text = trim_newlines(&line.line);
+                output.push(match_line(&path, number, column, &highlight(&text, line)));
+                for (offset, text) in after.iter().enumerate() {
+                    output.push(context_line(&path, number + offset as i64 + 1, text));
+                }
+                last_end = Some(number + after.len() as i64);
+            }
+        }
+        output.join(&b'\n')
+    }
+}

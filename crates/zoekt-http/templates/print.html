@@ -1,0 +1,25 @@
+
+<html>
+  {% include "head.html" %}
+  <title>{{ Escaper::Html.apply(input.repo.0.as_bytes()) }}:{{ Escaper::Html.apply(input.name.as_bytes()) }}</title>
+<body id="results">
+  {% include "navbar.html" %}
+  <div class="container-fluid container-results" >
+     <div><b>{{ Escaper::Html.apply(input.name.as_bytes()) }}</b></div>
+     <div class="table table-hover table-condensed file-bg">
+       {% for ln in input.lines.iter() %}
+	 <pre id="l{{ loop.index }}" class="inline-pre"><span class="noselect"><a href="#l{{ loop.index }}">{{ loop.index }}</a>: </span>{{ Escaper::Html.apply(ln.as_bytes()) }}</pre>
+       {% endfor %}
+     </div>
+  <nav class="navbar navbar-default navbar-bottom">
+    <div class="container">
+      {% include "footer.html" %}
+      <p class="navbar-text navbar-right">
+      </p>
+    </div>
+  </nav>
+  </div>
+ {% include "jsdep.html" %}
+</body>
+</html>
+{# end of template #}
