@@ -31,10 +31,10 @@ impl Detection {
         let by_filename: &'static [&'static str] = if path.is_empty() {
             &[]
         } else {
-            match LANGUAGES_BY_FILENAME.binary_search_by(|&(name, _)| name.cmp(gostd::base(path))) {
-                Ok(found) => LANGUAGES_BY_FILENAME[found].1,
-                Err(_) => &[],
-            }
+            LANGUAGES_BY_FILENAME
+                .get(gostd::base(path))
+                .copied()
+                .unwrap_or(&[])
         };
         if by_filename.len() == 1 {
             return Detection::from(by_filename.to_vec());

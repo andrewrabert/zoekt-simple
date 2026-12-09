@@ -63,10 +63,7 @@ impl ExtensionGuess {
             .filter(|&(_, c)| c == '.')
             .find_map(|(dot, _)| {
                 let extension = &lowered[dot..];
-                LANGUAGES_BY_EXTENSION
-                    .binary_search_by(|&(ext, _)| ext.cmp(extension))
-                    .ok()
-                    .map(|found| LANGUAGES_BY_EXTENSION[found].1)
+                LANGUAGES_BY_EXTENSION.get(extension).copied()
             })
             .unwrap_or(&[])
     }

@@ -123,11 +123,9 @@ impl Shebang {
 impl Interpreter {
     /// go-enry data.LanguagesByInterpreter.
     pub(crate) fn languages(&self) -> &'static [&'static str] {
-        match LANGUAGES_BY_INTERPRETER
-            .binary_search_by(|&(interpreter, _)| interpreter.cmp(self.0.as_str()))
-        {
-            Ok(found) => LANGUAGES_BY_INTERPRETER[found].1,
-            Err(_) => &[],
-        }
+        LANGUAGES_BY_INTERPRETER
+            .get(self.0.as_str())
+            .copied()
+            .unwrap_or(&[])
     }
 }

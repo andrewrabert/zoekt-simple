@@ -3,17 +3,18 @@
 
 use std::sync::LazyLock;
 
-use crate::gostd;
+use regex::bytes::Regex;
+
 use crate::language::{AliasKey, AliasLookup};
-use crate::linguist::content::CONTENT_HEURISTICS;
+use crate::linguist::content::{CONTENT_HEURISTICS, heuristic_regex};
 use crate::overrides::CLS_HEURISTICS;
 
 /// One rule of a heuristic (go-enry rule.Heuristic): when it applies, the content is in one
 /// of `languages` (names or aliases).
 #[derive(Debug)]
 pub(crate) struct Heuristic {
-    languages: &'static [&'static str],
-    rule: Rule,
+    pub(crate) languages: &'static [&'static str],
+    pub(crate) rule: Rule,
 }
 
 /// go-enry rule.Always / rule.Or / rule.And / rule.Not.
@@ -25,18 +26,19 @@ pub(crate) enum Rule {
     Not(&'static [Matcher]),
 }
 
-/// go-enry rule.Matcher: a regexp (Go RE2 syntax converted to Rust), a pattern only the Ruby
-/// backend accepts (nil with the RE2 backend), or a nested heuristic.
+/// go-enry rule.Matcher: a Linguist pattern by its index in HEURISTIC_PATTERNS (validated by
+/// build.rs and compiled on first use, with Ruby's line anchors and ASCII classes, matching bytes),
+/// a Zoekt pattern, or a nested heuristic.
 #[derive(Debug)]
 pub(crate) enum Matcher {
-    Regex(&'static LazyLock<regex::bytes::Regex>),
-    RubyOnly,
+    Pattern(usize),
+    Regex(&'static LazyLock<Regex>),
     Heuristic(&'static Heuristic),
 }
 
 /// The heuristics of one extension, tried in order (go-enry data.Heuristics).
 #[derive(Debug)]
-pub(crate) struct Heuristics(&'static [Heuristic]);
+pub(crate) struct Heuristics(pub(crate) &'static [Heuristic]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
@@ -48,7 +50,6 @@ enum Verdict {
 enum Evidence {
     Matched,
     Unmatched,
-    Unsupported,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -62,13 +63,13 @@ impl Heuristic {
         Heuristic { languages, rule }
     }
 
-    /// The rule's Match. `content` is the text Go's regexp sees (see gostd::go_text).
+    /// The rule's Match against the file's raw content bytes.
     fn verdict(&self, content: &[u8]) -> Verdict {
         match &self.rule {
             Rule::Always => Verdict::Applies,
             Rule::Or(matcher) => match matcher.evidence(content) {
                 Evidence::Matched => Verdict::Applies,
-                Evidence::Unmatched | Evidence::Unsupported => Verdict::DoesNotApply,
+                Evidence::Unmatched => Verdict::DoesNotApply,
             },
             Rule::And(matchers) => {
                 let refuted = matchers
@@ -97,8 +98,8 @@ impl Heuristic {
 impl Matcher {
     fn evidence(&self, content: &[u8]) -> Evidence {
         let matched = match self {
+            Matcher::Pattern(index) => heuristic_regex(*index).is_match(content),
             Matcher::Regex(regex) => regex.is_match(content),
-            Matcher::RubyOnly => return Evidence::Unsupported,
             Matcher::Heuristic(heuristic) => heuristic.verdict(content) == Verdict::Applies,
         };
         if matched {
@@ -123,20 +124,19 @@ impl Heuristics {
             ".c" => ".h",
             other => other,
         };
-        match CONTENT_HEURISTICS.binary_search_by(|&(ext, _)| ext.cmp(extension)) {
-            Ok(found) => ExtensionHeuristics::Defined(CONTENT_HEURISTICS[found].1),
-            Err(_) => ExtensionHeuristics::Undefined,
+        match CONTENT_HEURISTICS.get(extension) {
+            Some(&heuristics) => ExtensionHeuristics::Defined(heuristics),
+            None => ExtensionHeuristics::Undefined,
         }
     }
 
     /// go-enry Heuristics.Match: the languages of the first heuristic that applies, each name
     /// or alias resolved through go-enry's alias table (unknown ones are skipped).
     pub(crate) fn matching_languages(&self, content: &[u8]) -> Vec<&'static str> {
-        let content = gostd::go_text(content);
         let Some(heuristic) = self
             .0
             .iter()
-            .find(|heuristic| heuristic.verdict(&content) == Verdict::Applies)
+            .find(|heuristic| heuristic.verdict(content) == Verdict::Applies)
         else {
             return Vec::new();
         };

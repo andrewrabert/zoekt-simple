@@ -1,3 +1,6 @@
 [submodule "zoekt"]
 	path = zoekt
 	url = https://github.com/sourcegraph/zoekt.git
+[submodule "crates/zoekt-lang/linguist"]
+	path = crates/zoekt-lang/linguist
+	url = https://github.com/github-linguist/linguist

@@ -68,8 +68,8 @@ impl PathTraits {
             DotFile::NonDot
         };
 
-        // enry.IsVendor (the RE2 backend accepts the collated FastVendorMatcher).
-        let vendored = if FAST_VENDOR_MATCHER.is_match(path) {
+        // enry.IsVendor: any of Linguist's vendor patterns, as one collated regex.
+        let vendored = if FAST_VENDOR_MATCHER.is_match(path.as_bytes()) {
             Vendoring::Vendored
         } else {
             Vendoring::NonVendored
@@ -81,10 +81,10 @@ impl PathTraits {
             _ => ConfigFile::NonConfig,
         };
 
-        // enry.IsDocumentation
+        // enry.IsDocumentation: any of Linguist's documentation patterns.
         let documentation = if DOCUMENTATION_MATCHERS
             .iter()
-            .any(|matcher| matcher.is_match(path))
+            .any(|matcher| matcher.is_match(path.as_bytes()))
         {
             DocFile::Documentation
         } else {

@@ -1,5 +1,6 @@
 //! Knowledge of source languages: Zoekt's `languages` package and the parts of go-enry v2.9.6
-//! (language detection, aliases, extensions and path predicates) that Zoekt relies on.
+//! (language detection, aliases, extensions and path predicates) that Zoekt relies on, over
+//! Linguist data that build.rs generates from the Linguist submodule.
 
 mod classifier;
 mod detect;

@@ -6,6 +6,28 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
+# The Linguist submodule files build.rs reads, as libgit2-sys includes its submodule's.
+include = [
+    "Cargo.toml",
+    "build.rs",
+    "src/**",
+    "linguist/lib/linguist/languages.yml",
+    "linguist/lib/linguist/heuristics.yml",
+    "linguist/lib/linguist/vendor.yml",
+    "linguist/lib/linguist/documentation.yml",
+    "linguist/samples/**",
+]
 
 [dependencies]
+phf = "0.14"
 regex = { workspace = true }
+
+[build-dependencies]
+databake = { version = "0.2", features = ["derive"] }
+phf_codegen = { version = "0.14", features = ["quote"] }
+proc-macro2 = "1"
+quote = "1"
+regex = { workspace = true }
+regex-syntax = { workspace = true }
+serde = { workspace = true }
+serde-saphyr = "3"

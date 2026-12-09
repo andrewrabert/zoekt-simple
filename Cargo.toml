@@ -14,6 +14,10 @@ rust-version = "1.90"
 lto = "fat"
 codegen-units = 1
 
+# zoekt-lang's build script trains the Linguist classifier on thousands of samples.
+[profile.dev.build-override]
+opt-level = 3
+
 [workspace.dependencies]
 zoekt-lang = { path = "crates/zoekt-lang" }
 zoekt-query = { path = "crates/zoekt-query" }

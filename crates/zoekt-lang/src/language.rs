@@ -59,8 +59,8 @@ impl Language {
 
         let linguist_name = self.linguist_name();
         let mut extensions = EXTENSIONS_BY_LANGUAGE
-            .binary_search_by(|&(language, _)| language.cmp(linguist_name))
-            .map(|found| EXTENSIONS_BY_LANGUAGE[found].1.to_vec())
+            .get(linguist_name)
+            .map(|extensions| extensions.to_vec())
             .unwrap_or_default();
         extensions.extend(
             EXTRA_LANGUAGES_FOR_EXTENSIONS
@@ -117,9 +117,9 @@ pub(crate) enum AliasLookup {
 impl AliasKey {
     /// go-enry data.LanguageByAlias.
     pub(crate) fn linguist_language(&self) -> AliasLookup {
-        match LANGUAGE_BY_ALIAS.binary_search_by(|&(alias, _)| alias.cmp(self.0.as_str())) {
-            Ok(found) => AliasLookup::Linguist(LANGUAGE_BY_ALIAS[found].1),
-            Err(_) => AliasLookup::Unknown,
+        match LANGUAGE_BY_ALIAS.get(self.0.as_str()) {
+            Some(&language) => AliasLookup::Linguist(language),
+            None => AliasLookup::Unknown,
         }
     }
 }

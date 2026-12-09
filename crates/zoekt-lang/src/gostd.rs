@@ -1,7 +1,12 @@
-//! The Go standard library behavior go-enry and Zoekt rely on (strings, bytes, path,
+//! The Go standard library behavior go-enry and Zoekt rely on (strings, bytes, math, path,
 //! path/filepath and unicode/utf8), where Rust's std differs.
 
+mod shared;
+
 use std::borrow::Cow;
+
+use shared::runes;
+pub(crate) use shared::{fields, go_log, split_runes, to_lower};
 
 /// Go `filepath.Ext` (Unix): the suffix from the final dot of the last path element.
 pub(crate) fn ext(path: &str) -> &str {
@@ -78,34 +83,6 @@ pub(crate) fn clean(path: &str) -> String {
         .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
-/// Go `strings.ToLower`: `unicode.ToLower` applied to every rune (one rune out per rune in).
-pub(crate) fn to_lower(s: &str) -> String {
-    if s.is_ascii() {
-        return s.to_ascii_lowercase();
-    }
-    s.chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
-        .collect()
-}
-
-/// Go's rune decoding of a byte slice (`utf8.DecodeRune` in a loop): (offset, width, rune), where
-/// every byte that is not part of a valid UTF-8 sequence decodes as U+FFFD with width 1.
-pub(crate) fn runes(s: &[u8]) -> Vec<(usize, usize, char)> {
-    let mut decoded = Vec::with_capacity(s.len());
-    let mut at = 0;
-    for chunk in s.utf8_chunks() {
-        for (i, c) in chunk.valid().char_indices() {
-            decoded.push((at + i, c.len_utf8(), c));
-        }
-        at += chunk.valid().len();
-        for _ in chunk.invalid() {
-            decoded.push((at, 1, char::REPLACEMENT_CHARACTER));
-            at += 1;
-        }
-    }
-    decoded
-}
-
 /// The text Go's regexp sees in a byte slice: every invalid byte becomes U+FFFD. Matching a
 /// Unicode-mode Rust regex against it decides like Go's regexp does against the raw bytes.
 pub(crate) fn go_text(s: &[u8]) -> Cow<'_, [u8]> {
@@ -122,26 +99,6 @@ pub(crate) fn go_text(s: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(text)
 }
 
-/// Go `bytes.Fields`: the runs of non-space runes (`unicode.IsSpace`).
-pub(crate) fn fields(s: &[u8]) -> Vec<&[u8]> {
-    let mut fields = Vec::new();
-    let mut start: Option<usize> = None;
-    for (at, _, c) in runes(s) {
-        match (c.is_whitespace(), start) {
-            (true, Some(from)) => {
-                fields.push(&s[from..at]);
-                start = None;
-            }
-            (false, None) => start = Some(at),
-            _ => {}
-        }
-    }
-    if let Some(from) = start {
-        fields.push(&s[from..]);
-    }
-    fields
-}
-
 /// Go `bytes.TrimSpace`: `s` without leading and trailing space runes.
 pub(crate) fn trim_space(s: &[u8]) -> &[u8] {
     let decoded = runes(s);
@@ -151,14 +108,6 @@ pub(crate) fn trim_space(s: &[u8]) -> &[u8] {
         (Some(&(from, _, _)), Some(&(at, width, _))) => &s[from..at + width],
         _ => &s[s.len()..],
     }
-}
-
-/// Go `bytes.Split(s, nil)`: one slice per rune.
-pub(crate) fn split_runes(s: &[u8]) -> Vec<&[u8]> {
-    runes(s)
-        .into_iter()
-        .map(|(at, width, _)| &s[at..at + width])
-        .collect()
 }
 
 /// Go `bytes.Contains`.

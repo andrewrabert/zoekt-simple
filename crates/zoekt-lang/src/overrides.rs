@@ -318,8 +318,9 @@ pub(crate) static COMMON_BINARY_FILE_EXTENSIONS: [&str; 261] = [
     "zipx",
 ];
 
+/// sgExtraContentHeuristics[".cls"]'s TeX pattern, matching bytes like the Linguist heuristics.
 static CLS_TEX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\A[%\\]").expect("valid Zoekt heuristic pattern"));
+    LazyLock::new(|| Regex::new(r"\A[%\\]").expect("valid Zoekt pattern"));
 
 static CLS_RULES: [Heuristic; 2] = [
     Heuristic::new(&["TeX"], Rule::Or(Matcher::Regex(&CLS_TEX))),
