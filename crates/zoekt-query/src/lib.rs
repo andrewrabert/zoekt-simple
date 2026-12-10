@@ -1,13 +1,13 @@
 //! The Zoekt query language: parsing, simplification and Go regular expressions.
 //!
-//! A behavior-exact port of Zoekt's `query` package and `internal/syntaxutil`, with Go's
-//! regexp/syntax parser and Go regexp matching semantics (see [`regex`]).
+//! A port of Zoekt's `query` package, with Go's regexp/syntax parser and Go regexp matching
+//! semantics (see [`regex`]). Regexps in a query's text form are printed by regex-syntax, not
+//! as Zoekt's `internal/syntaxutil` prints them.
 
 pub mod regex;
 
 mod branch;
 mod case;
-mod optimize;
 mod parse;
 mod q;
 mod quote;

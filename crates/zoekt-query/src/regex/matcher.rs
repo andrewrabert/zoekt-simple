@@ -13,6 +13,7 @@ use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, Look, Repet
 
 use super::ast::{FlagState, Flags, MAX_RUNE, Node, Regexp, RepeatMax, Rune};
 use super::parse::{ErrorCode, SyntaxError};
+use crate::text::{Case, RegexpQuery};
 
 /// A compiled Go regular expression (Go `*regexp.Regexp` from `regexp.Compile`).
 #[derive(Clone, Debug)]
@@ -93,7 +94,8 @@ impl<'h> GoText<'h> {
 }
 
 impl GoRegex {
-    /// Go `(*Regexp).String`: the source text.
+    /// Go `(*Regexp).String`: the text this was compiled from. For a regexp compiled from a
+    /// query, that is the text of its `Hir`.
     pub fn as_str(&self) -> &str {
         &self.source
     }
@@ -169,7 +171,7 @@ impl GoRegex {
 impl Regexp {
     /// The regex-syntax equivalent of this Go regexp. Captures are dropped: only match
     /// positions are ever asked for.
-    fn to_hir(&self) -> Hir {
+    pub fn to_hir(&self) -> Hir {
         let greedy = self.flags.state(Flags::NON_GREEDY) == FlagState::Clear;
         let repeat = |sub: &Regexp, min: u32, max: Option<u32>| {
             Hir::repetition(Repetition {
@@ -266,22 +268,40 @@ impl FromStr for GoRegex {
     /// Go `regexp.Compile`: Perl syntax, leftmost-first matching.
     fn from_str(source: &str) -> Result<GoRegex, SyntaxError> {
         let parsed = Regexp::parse(source, Flags::PERL)?;
-        let hir = parsed.to_hir();
-        let engine = meta::Builder::new()
+        GoRegex::new(source.to_owned(), &parsed.to_hir())
+    }
+}
+
+impl TryFrom<&RegexpQuery> for GoRegex {
+    type Error = SyntaxError;
+
+    /// Go newRegexpMatchTree's `regexp.Compile` of "(?i)" (when case-insensitive) followed
+    /// by the regexp's text.
+    fn try_from(query: &RegexpQuery) -> Result<GoRegex, SyntaxError> {
+        let hir = match query.case {
+            Case::Sensitive => query.regexp.to_hir(),
+            Case::Insensitive => query.regexp.case_folded().to_hir(),
+        };
+        GoRegex::new(hir.to_string(), &hir)
+    }
+}
+
+impl GoRegex {
+    fn new(source: String, hir: &Hir) -> Result<GoRegex, SyntaxError> {
+        match meta::Builder::new()
             .configure(
                 meta::Config::new()
                     .nfa_size_limit(None)
                     .onepass_size_limit(None),
             )
-            .build_from_hir(&hir)
-            .map_err(|_| SyntaxError {
+            .build_from_hir(hir)
+        {
+            Ok(engine) => Ok(GoRegex { source, engine }),
+            Err(_) => Err(SyntaxError {
                 code: ErrorCode::Large,
-                expr: source.to_owned(),
-            })?;
-        Ok(GoRegex {
-            source: source.to_owned(),
-            engine,
-        })
+                expr: source,
+            }),
+        }
     }
 }
 

@@ -2,8 +2,10 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use regex_syntax::hir::HirKind;
+
 use crate::quote::GoQuoted;
-use crate::regex::{FlagState, Flags, Literal, Node, Regexp, SyntaxError};
+use crate::regex::{Flags, Literal, Node, Regexp, SyntaxError};
 
 /// Go `CaseSensitive`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,21 +48,19 @@ pub enum TextQuery {
 impl TextQuery {
     /// Go `query.RegexpQuery`: parses an atom into a regular expression, or a substring when it is
     /// a plain literal. A case-folded literal such as (?i)foo stays a regexp.
+    ///
+    /// Go strips capturing groups first (`OptimizeRegexp`) so that (foo)bar is the literal
+    /// foobar. Lowering to `Hir` does the same: captures are dropped and adjacent literals merge.
     pub(crate) fn parse(text: &str, scope: Scope) -> Result<TextQuery, SyntaxError> {
         let flags = Flags::CLASS_NL | Flags::PERL_X | Flags::UNICODE_GROUPS;
-        let regexp = Regexp::parse(text, flags)?.optimize(flags);
-        Ok(match regexp {
-            Regexp {
-                flags,
-                node: Node::Literal(literal),
-            } if flags.state(Flags::FOLD_CASE) == FlagState::Clear => {
-                TextQuery::Substring(Substring {
-                    pattern: String::from(&literal),
-                    case: Case::Insensitive,
-                    scope,
-                })
-            }
-            regexp => TextQuery::Regexp(RegexpQuery {
+        let regexp = Regexp::parse(text, flags)?;
+        Ok(match regexp.to_hir().kind() {
+            HirKind::Literal(literal) => TextQuery::Substring(Substring {
+                pattern: String::from_utf8_lossy(&literal.0).into_owned(),
+                case: Case::Insensitive,
+                scope,
+            }),
+            _ => TextQuery::Regexp(RegexpQuery {
                 regexp,
                 case: Case::Insensitive,
                 scope,
@@ -106,7 +106,8 @@ impl Display for RegexpQuery {
         if self.scope == Scope::FileName {
             f.write_str("file_")?;
         }
-        write!(f, "regex:{}", GoQuoted(&self.regexp.to_string()))
+        let pattern = self.regexp.to_hir().to_string();
+        write!(f, "regex:{}", GoQuoted(&pattern))
     }
 }
 

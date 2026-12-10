@@ -4577,6 +4577,7 @@ dependencies = [
  "memmap2",
  "notify",
  "regex",
+ "regex-syntax",
  "roaring",
  "serde",
  "serde_json",

@@ -1,7 +1,8 @@
 //! Go `query.Simplify` and `query.ExpandFileContent`.
 
+use regex_syntax::hir::HirKind;
+
 use crate::q::{Const, Q};
-use crate::regex::Node;
 use crate::result_type::{Type, TypeChild};
 use crate::text::{RegexpQuery, Scope, Substring};
 
@@ -76,7 +77,7 @@ impl Q {
                 }),
             },
             Q::Substring(substring) if substring.pattern.is_empty() => Q::Const(Const::MatchAll),
-            Q::Regexp(regexp) if matches!(regexp.regexp.node, Node::EmptyMatch) => {
+            Q::Regexp(regexp) if matches!(regexp.regexp.to_hir().kind(), HirKind::Empty) => {
                 Q::Const(Const::MatchAll)
             }
             Q::Branch(branch) if branch.pattern.is_empty() => Q::Const(Const::MatchAll),

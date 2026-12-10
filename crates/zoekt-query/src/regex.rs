@@ -1,11 +1,11 @@
 //! A port of Go's regexp/syntax package and Go regexp matching.
 //!
-//! Zoekt parses queries with Go's regexp/syntax and prints them with its vendored
-//! syntaxutil, and zoekt-simple matches with Go regexp semantics; this module reproduces both.
+//! Zoekt parses queries with Go's regexp/syntax and zoekt-simple matches with Go regexp
+//! semantics; this module reproduces both. A regexp is printed as regex-syntax prints the
+//! `Hir` it is lowered to.
 
 mod ast;
 mod class;
-mod display;
 mod factor;
 mod matcher;
 mod parse;

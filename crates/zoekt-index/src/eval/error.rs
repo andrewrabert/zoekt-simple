@@ -18,11 +18,8 @@ pub enum MatchTreeError {
     UnsupportedQuery { go_type: &'static str },
     #[error("type:repo must be resolved before searching a shard")]
     UnresolvedTypeRepo,
-    #[error("compile regular expression {pattern:?}")]
-    InvalidRegexp {
-        pattern: String,
-        source: zoekt_query::SyntaxError,
-    },
+    #[error("compile regular expression")]
+    InvalidRegexp(#[source] zoekt_query::SyntaxError),
     #[error(transparent)]
     Read(#[from] ReadError),
 }

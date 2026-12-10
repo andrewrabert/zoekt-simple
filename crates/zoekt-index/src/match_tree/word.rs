@@ -33,29 +33,32 @@ impl WordMatchTree {
     /// whose literal is not case-folded and starts and ends with a word
     /// character.
     pub(crate) fn from_regexp(q: &zoekt_query::RegexpQuery) -> WordForm {
-        use zoekt_query::{Case, FlagState, Flags, Node};
+        use regex_syntax::hir::{HirKind, Look};
+        use zoekt_query::{Case, FlagState, Flags};
 
         if q.case != Case::Sensitive || q.regexp.flags.state(Flags::FOLD_CASE) == FlagState::Set {
             return WordForm::NotWord;
         }
-        let Node::Concat(subs) = &q.regexp.node else {
+        // The Hir has no captures and its neighbouring literals are merged, so \b(foo)\b is a
+        // word too. A literal folded by an inline flag like (?i) is not a literal there.
+        let hir = q.regexp.to_hir();
+        let HirKind::Concat(subs) = hir.kind() else {
             return WordForm::NotWord;
         };
         let [left, literal, right] = subs.as_slice() else {
             return WordForm::NotWord;
         };
-        let (Node::WordBoundary, Node::Literal(text), Node::WordBoundary) =
-            (&left.node, &literal.node, &right.node)
+        let (
+            HirKind::Look(Look::WordAscii),
+            HirKind::Literal(text),
+            HirKind::Look(Look::WordAscii),
+        ) = (left.kind(), literal.kind(), right.kind())
         else {
             return WordForm::NotWord;
         };
-        // An inline flag like (?i) folds just the literal.
-        if literal.flags.state(Flags::FOLD_CASE) == FlagState::Set {
-            return WordForm::NotWord;
-        }
         // \b means a non-word character on each side only if the literal
         // starts and ends with a word character.
-        let word = String::from(text).into_bytes();
+        let word = text.0.to_vec();
         match (word.first(), word.last()) {
             (Some(&first), Some(&last))
                 if WordByte::from(first) == WordByte::Word

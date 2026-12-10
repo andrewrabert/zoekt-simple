@@ -22,8 +22,7 @@ pub(crate) struct RegexpMatchTree {
 }
 
 impl RegexpMatchTree {
-    /// Go newRegexpMatchTree: compile "(?i)" (when case-insensitive)
-    /// followed by the regexp's text.
+    /// Go newRegexpMatchTree.
     pub(crate) fn new(q: &zoekt_query::RegexpQuery) -> Result<RegexpMatchTree, MatchTreeError> {
         Ok(RegexpMatchTree {
             regex: RegexpMatchTree::compile(q)?,
@@ -82,13 +81,6 @@ impl RegexpMatchTree {
     pub(crate) fn compile(
         q: &zoekt_query::RegexpQuery,
     ) -> Result<zoekt_query::GoRegex, MatchTreeError> {
-        let prefix = match q.case {
-            zoekt_query::Case::Sensitive => "",
-            zoekt_query::Case::Insensitive => "(?i)",
-        };
-        let pattern = format!("{prefix}{}", q.regexp);
-        pattern
-            .parse::<zoekt_query::GoRegex>()
-            .map_err(|source| MatchTreeError::InvalidRegexp { pattern, source })
+        zoekt_query::GoRegex::try_from(q).map_err(MatchTreeError::InvalidRegexp)
     }
 }

@@ -120,6 +120,26 @@ impl CharClass {
         self.0 = merged;
     }
 
+    /// The class Go parses from "(?i)" followed by this class's text. A class from 0 to the
+    /// largest rune is written negated, so the runes it leaves out are the ones folded.
+    pub(crate) fn case_folded(&self) -> CharClass {
+        let mut folded = CharClass::default();
+        match self.0.as_slice() {
+            [first, .., last] if first.lo.0 == 0 && last.hi.0 == MAX_RUNE => {
+                let mut excluded = self.clone();
+                excluded.negate();
+                folded.push_folded_class(&excluded);
+                folded.clean();
+                folded.negate();
+            }
+            _ => {
+                folded.push_folded_class(self);
+                folded.clean();
+            }
+        }
+        folded
+    }
+
     /// Go `LowerRegexp` on a class: every range end in A-Z is lowered on its own.
     pub(crate) fn to_ascii_lowercase(&self) -> CharClass {
         let lower = |r: Rune| match char::from_u32(r.0) {

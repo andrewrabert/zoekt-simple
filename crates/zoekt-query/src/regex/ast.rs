@@ -264,7 +264,7 @@ impl Regexp {
 }
 
 impl Node {
-    /// The Go `syntax.Op` value, whose order the parser and printer compare.
+    /// The Go `syntax.Op` value, whose order the parser compares.
     pub(crate) fn op_order(&self) -> u8 {
         match self {
             Node::NoMatch => 1,

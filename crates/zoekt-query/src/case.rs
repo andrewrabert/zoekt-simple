@@ -4,7 +4,7 @@ use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
 
 use crate::parse::ParseError;
-use crate::regex::{Literal, Node, Regexp, Rune};
+use crate::regex::{Flags, Literal, Node, Regexp, Rune};
 use crate::text::{Case, RegexpQuery, Substring, TextQuery};
 
 /// How a list's text atoms treat case (Go `caseQ.Flavor`).
@@ -84,6 +84,49 @@ impl Regexp {
             flags: self.flags,
             node,
         }
+    }
+}
+
+impl Regexp {
+    /// The regexp Go parses from "(?i)" followed by this one's text: every literal and class
+    /// also matches the case variants of its runes.
+    pub(crate) fn case_folded(&self) -> Regexp {
+        let (flags, node) = match &self.node {
+            Node::Literal(literal) => (
+                self.flags | Flags::FOLD_CASE,
+                Node::Literal(literal.clone()),
+            ),
+            Node::CharClass(class) => (self.flags, Node::CharClass(class.case_folded())),
+            Node::Capture { index, name, sub } => (
+                self.flags,
+                Node::Capture {
+                    index: *index,
+                    name: name.clone(),
+                    sub: Box::new(sub.case_folded()),
+                },
+            ),
+            Node::Star(sub) => (self.flags, Node::Star(Box::new(sub.case_folded()))),
+            Node::Plus(sub) => (self.flags, Node::Plus(Box::new(sub.case_folded()))),
+            Node::Quest(sub) => (self.flags, Node::Quest(Box::new(sub.case_folded()))),
+            Node::Repeat { sub, min, max } => (
+                self.flags,
+                Node::Repeat {
+                    sub: Box::new(sub.case_folded()),
+                    min: *min,
+                    max: *max,
+                },
+            ),
+            Node::Concat(subs) => (
+                self.flags,
+                Node::Concat(subs.iter().map(Regexp::case_folded).collect()),
+            ),
+            Node::Alternate(subs) => (
+                self.flags,
+                Node::Alternate(subs.iter().map(Regexp::case_folded).collect()),
+            ),
+            node => (self.flags, node.clone()),
+        };
+        Regexp { flags, node }
     }
 }
 
