@@ -13,8 +13,12 @@ jobs:
         with:
           submodules: true
 
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: go.mod
+          components: clippy, rustfmt
 
-      - run: go test ./...
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: taiki-e/install-action@just
+
+      - run: just ci
