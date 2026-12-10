@@ -189,15 +189,17 @@ impl Regexp {
                         .0
                         .iter()
                         .map(|&rune| {
-                            if folded && rune.simple_fold() != rune {
+                            if folded {
                                 // The rune and its whole case-folding orbit.
-                                let mut orbit = vec![(rune.0, rune.0)];
-                                let mut next = rune.simple_fold();
-                                while next != rune {
-                                    orbit.push((next.0, next.0));
-                                    next = next.simple_fold();
+                                let orbit: Vec<(u32, u32)> = rune
+                                    .case_orbit()
+                                    .runes()
+                                    .iter()
+                                    .map(|variant| (variant.0, variant.0))
+                                    .collect();
+                                if orbit.len() > 1 {
+                                    return Regexp::class_hir(&orbit);
                                 }
-                                return Regexp::class_hir(&orbit);
                             }
                             match char::from_u32(rune.0) {
                                 Some(c) => Hir::literal(c.to_string().into_bytes()),

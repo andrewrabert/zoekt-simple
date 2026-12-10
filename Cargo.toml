@@ -34,6 +34,8 @@ clap = { version = "4", features = ["derive", "env"] }
 form_urlencoded = "1"
 futures = "0.3"
 gix = { version = "0.91", default-features = false, features = ["parallel", "revision", "index", "excludes", "attributes"] }
+icu_casemap = "2"
+icu_properties = "2"
 memchr = "2"
 memmap2 = "0.9"
 notify = "9"

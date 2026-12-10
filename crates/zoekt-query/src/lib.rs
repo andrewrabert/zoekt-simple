@@ -22,8 +22,9 @@ pub use crate::case::CaseMode;
 pub use crate::parse::{GotToken, ParseError};
 pub use crate::q::{Atom, Const, Q};
 pub use crate::regex::{
-    CaptureIndex, CaptureName, CharClass, ErrorCode, FirstMatch, FlagState, Flags, GoRegex,
-    Literal, MatchOutcome, Node, Regexp, RepeatMax, Rune, RuneCase, RuneRange, SyntaxError,
+    CaptureIndex, CaptureName, CaseOrbit, CharClass, ErrorCode, FirstMatch, FlagState, Flags,
+    GoRegex, Literal, MatchOutcome, Node, Printability, Regexp, RepeatMax, Rune, RuneCase,
+    RuneRange, SyntaxError,
 };
 pub use crate::repo::{Membership, Meta, RawConfig, Repo, RepoId, RepoIds, RepoSet};
 pub use crate::result_type::{ResultType, Type, TypeChild};

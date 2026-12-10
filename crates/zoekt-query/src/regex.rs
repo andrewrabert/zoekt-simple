@@ -12,9 +12,9 @@ mod parse;
 mod simplify;
 pub(crate) mod unicode;
 
-pub(crate) use ast::Printability;
 pub use ast::{
-    CaptureIndex, CaptureName, FlagState, Flags, Literal, Node, Regexp, RepeatMax, Rune, RuneCase,
+    CaptureIndex, CaptureName, CaseOrbit, FlagState, Flags, Literal, Node, Printability, Regexp,
+    RepeatMax, Rune, RuneCase,
 };
 pub use class::{CharClass, RuneRange};
 pub use matcher::{FirstMatch, GoRegex, MatchOutcome};

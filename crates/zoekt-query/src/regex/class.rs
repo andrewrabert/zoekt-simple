@@ -1,12 +1,6 @@
 //! Character classes as Go's parser builds them: sorted lists of rune ranges.
 
 use super::ast::{FlagState, Flags, MAX_RUNE, Rune};
-use super::unicode::RangeTable;
-
-/// The minimum rune involved in case folding (Go `minFold`).
-const MIN_FOLD: u32 = 0x0041;
-/// The maximum rune involved in case folding (Go `maxFold`).
-const MAX_FOLD: u32 = 0x1_E943;
 
 /// An inclusive range of runes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,32 +44,9 @@ impl CharClass {
 
     /// Go `appendFoldedRange`: the range plus every rune case-folding equivalent to one in it.
     pub(crate) fn push_folded_range(&mut self, lo: Rune, hi: Rune) {
-        let (mut lo, mut hi) = (lo.0, hi.0);
-        if lo <= MIN_FOLD && hi >= MAX_FOLD {
-            // Range is full: folding can't add more.
-            self.push_range(Rune(lo), Rune(hi));
-            return;
-        }
-        if hi < MIN_FOLD || lo > MAX_FOLD {
-            // Range is outside folding possibilities.
-            self.push_range(Rune(lo), Rune(hi));
-            return;
-        }
-        if lo < MIN_FOLD {
-            self.push_range(Rune(lo), Rune(MIN_FOLD - 1));
-            lo = MIN_FOLD;
-        }
-        if hi > MAX_FOLD {
-            self.push_range(Rune(MAX_FOLD + 1), Rune(hi));
-            hi = MAX_FOLD;
-        }
-        for c in lo..=hi {
-            let c = Rune(c);
-            self.push_range(c, c);
-            let mut folded = c.simple_fold();
-            while folded != c {
-                self.push_range(folded, folded);
-                folded = folded.simple_fold();
+        for c in lo.0..=hi.0 {
+            for &variant in Rune(c).case_orbit().runes() {
+                self.push_range(variant, variant);
             }
         }
     }
@@ -102,27 +73,6 @@ impl CharClass {
                 self.push_range(Rune(next_lo), Rune(range.lo.0 - 1));
             }
             next_lo = range.hi.0 + 1;
-        }
-        if next_lo <= MAX_RUNE {
-            self.push_range(Rune(next_lo), Rune(MAX_RUNE));
-        }
-    }
-
-    /// Go `appendTable`.
-    pub(crate) fn push_table(&mut self, table: &RangeTable) {
-        for &(lo, hi) in table.0 {
-            self.push_range(Rune(lo), Rune(hi));
-        }
-    }
-
-    /// Go `appendNegatedTable`.
-    pub(crate) fn push_negated_table(&mut self, table: &RangeTable) {
-        let mut next_lo = 0;
-        for &(lo, hi) in table.0 {
-            if next_lo < lo {
-                self.push_range(Rune(next_lo), Rune(lo - 1));
-            }
-            next_lo = hi + 1;
         }
         if next_lo <= MAX_RUNE {
             self.push_range(Rune(next_lo), Rune(MAX_RUNE));

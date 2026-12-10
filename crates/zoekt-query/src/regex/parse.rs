@@ -5,9 +5,7 @@ use super::ast::{
 };
 use super::class::{CharClass, RuneRange};
 use super::factor::LeadingRegexp;
-use super::unicode::{
-    CaseFold, CharGroup, CharGroupLookup, Polarity, UnicodeClass, UnicodeClassLookup,
-};
+use super::unicode::{CharGroup, CharGroupLookup, Polarity, UnicodeClass, UnicodeClassLookup};
 
 /// The maximum height of a parse tree (Go `maxHeight`).
 const MAX_HEIGHT: usize = 1000;
@@ -287,22 +285,6 @@ impl Regexp {
     /// Go `calcHeight`.
     fn height(&self) -> usize {
         1 + self.subs().iter().map(Regexp::height).max().unwrap_or(0)
-    }
-}
-
-impl Rune {
-    /// Go `minFoldRune`: the smallest rune fold-equivalent to `self`.
-    fn min_fold(self) -> Rune {
-        if self.0 < 0x41 || self.0 > 0x1_E943 {
-            return self;
-        }
-        let mut min = self;
-        let mut folded = self.simple_fold();
-        while folded != self {
-            min = min.min(folded);
-            folded = folded.simple_fold();
-        }
-        min
     }
 }
 
@@ -626,15 +608,13 @@ impl<'p> Parser<'p> {
                 [a, b]
                     if a.lo == a.hi
                         && b.lo == b.hi
-                        && a.lo.simple_fold() == b.lo
-                        && b.lo.simple_fold() == a.lo =>
+                        && a.lo.case_orbit().runes() == [a.lo, b.lo] =>
                 {
                     Some((a.lo, self.flags | Flags::FOLD_CASE))
                 }
                 [only]
                     if only.lo.0 + 1 == only.hi.0
-                        && only.lo.simple_fold() == only.hi
-                        && only.hi.simple_fold() == only.lo =>
+                        && only.lo.case_orbit().runes() == [only.lo, only.hi] =>
                 {
                     Some((only.lo, self.flags | Flags::FOLD_CASE))
                 }
@@ -713,7 +693,8 @@ impl<'p> Parser<'p> {
     fn literal(&mut self, rune: Rune) -> Result<(), SyntaxError> {
         self.new_regexp();
         let rune = match self.flags.state(Flags::FOLD_CASE) {
-            FlagState::Set => rune.min_fold(),
+            // Go `minFoldRune`: the smallest rune fold-equivalent to `rune`.
+            FlagState::Set => rune.case_orbit().runes()[0],
             FlagState::Clear => rune,
         };
         self.push(Regexp {
@@ -1528,26 +1509,19 @@ impl<'p> Parser<'p> {
         let UnicodeClassLookup::Found(unicode) = UnicodeClass::lookup(name) else {
             return Err(self.error(ErrorCode::InvalidCharRange, seq));
         };
-        if unicode.polarity == Polarity::Negated {
-            polarity = polarity.flipped();
-        }
-
-        match (self.flags.state(Flags::FOLD_CASE), unicode.fold) {
-            (FlagState::Set, CaseFold::Folded(fold)) => {
-                // Merge and clean table and fold in a temporary class.
-                let mut merged = CharClass::default();
-                merged.push_table(unicode.table);
-                merged.push_table(fold);
-                merged.clean();
+        match (self.flags.state(Flags::FOLD_CASE), polarity) {
+            (FlagState::Set, polarity) => {
+                // Fold and clean the class in a temporary class.
+                let mut folded = CharClass::default();
+                folded.push_folded_class(&unicode.ranges);
+                folded.clean();
                 match polarity {
-                    Polarity::Positive => class.push_class(&merged),
-                    Polarity::Negated => class.push_negated_class(&merged),
+                    Polarity::Positive => class.push_class(&folded),
+                    Polarity::Negated => class.push_negated_class(&folded),
                 }
             }
-            _ => match polarity {
-                Polarity::Positive => class.push_table(unicode.table),
-                Polarity::Negated => class.push_negated_table(unicode.table),
-            },
+            (FlagState::Clear, Polarity::Positive) => class.push_class(&unicode.ranges),
+            (FlagState::Clear, Polarity::Negated) => class.push_negated_class(&unicode.ranges),
         }
         Ok(ClassSyntax::Consumed(t))
     }

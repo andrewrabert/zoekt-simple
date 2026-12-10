@@ -19,10 +19,12 @@ include = [
 ]
 
 [dependencies]
+icu_casemap = { workspace = true }
 phf = "0.14"
 regex = { workspace = true }
 
 [build-dependencies]
+icu_casemap = { workspace = true }
 databake = { version = "0.2", features = ["derive"] }
 phf_codegen = { version = "0.14", features = ["quote"] }
 proc-macro2 = "1"

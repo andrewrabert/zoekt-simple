@@ -2,15 +2,14 @@
 
 use std::ops::BitOr;
 
+use icu_casemap::{CaseMapCloser, CaseMapper, ClosureSink};
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
+
 use super::class::CharClass;
-use super::unicode::tables::{ASCII_FOLD, CASE_ORBIT, CASE_RANGES, PRINT, T_LU};
-use crate::repo::Membership;
 
 /// The largest Unicode code point (Go unicode.MaxRune).
 pub(crate) const MAX_RUNE: u32 = 0x10_FFFF;
-
-/// Go `unicode.UpperLower`: the case delta that marks alternating upper/lower sequences.
-const UPPER_LOWER: i32 = MAX_RUNE as i32 + 1;
 
 /// A node of a parsed regular expression (Go `*syntax.Regexp`).
 ///
@@ -62,6 +61,11 @@ pub struct Flags(pub(crate) u16);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rune(pub(crate) u32);
 
+/// The runes that are case variants of one another (Go's `unicode.SimpleFold` orbit), from
+/// ICU's case closure: in ascending order, the rune it was asked for included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaseOrbit(Vec<Rune>);
+
 /// The runes of a literal node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Literal(pub(crate) Vec<Rune>);
@@ -95,7 +99,7 @@ pub enum RuneCase {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Printability {
+pub enum Printability {
     Printable,
     Unprintable,
 }
@@ -146,80 +150,64 @@ impl BitOr for Flags {
 }
 
 impl Rune {
-    /// Go `unicode.SimpleFold`: the next rune in the case-folding orbit of `self`.
-    pub fn simple_fold(self) -> Rune {
-        let r = self.0;
-        if r > MAX_RUNE {
-            return self;
+    /// Every rune Go's `unicode.SimpleFold` reaches from `self`. A rune that is not a scalar
+    /// value is alone in its orbit.
+    pub fn case_orbit(self) -> CaseOrbit {
+        let mut orbit = CaseOrbit(vec![self]);
+        if let Some(c) = char::from_u32(self.0) {
+            CaseMapCloser::new().add_case_closure_to(c, &mut orbit);
+            orbit.0.sort_unstable();
+            orbit.0.dedup();
         }
-        if let Some(&folded) = ASCII_FOLD.get(r as usize) {
-            return Rune(u32::from(folded));
-        }
-        let at = CASE_ORBIT.partition_point(|&(from, _)| from < r);
-        if let Some(&(from, to)) = CASE_ORBIT.get(at)
-            && from == r
-        {
-            return Rune(to);
-        }
-        match self.case_range() {
-            Some(range) => {
-                let lower = self.convert_case(1, range);
-                if lower != self {
-                    lower
-                } else {
-                    self.convert_case(0, range)
-                }
-            }
-            None => self,
-        }
+        orbit
     }
 
-    /// Go `unicode.ToLower`.
+    /// Go `unicode.ToLower`, from ICU's simple lowercase mapping.
     pub fn to_lower(self) -> Rune {
-        if self.0 <= 0x7F {
-            if (u32::from(b'A')..=u32::from(b'Z')).contains(&self.0) {
-                return Rune(self.0 + 32);
-            }
-            return self;
-        }
-        match self.case_range() {
-            Some(range) => self.convert_case(1, range),
+        match char::from_u32(self.0) {
+            Some(c) => Rune::from(CaseMapper::new().simple_lowercase(c)),
             None => self,
         }
     }
 
-    /// Go `unicode.IsUpper`.
+    /// Go `unicode.IsUpper`: general category Lu.
     pub fn case(self) -> RuneCase {
-        match T_LU.contains(self) {
-            Membership::Member => RuneCase::Upper,
-            Membership::NonMember => RuneCase::NotUpper,
+        match CodePointMapData::<GeneralCategory>::new().get32(self.0) {
+            GeneralCategory::UppercaseLetter => RuneCase::Upper,
+            _ => RuneCase::NotUpper,
         }
     }
 
-    /// Go `unicode.IsPrint` (also what strconv.Quote keeps unescaped).
-    pub(crate) fn printability(self) -> Printability {
-        match PRINT.contains(self) {
-            Membership::Member => Printability::Printable,
-            Membership::NonMember => Printability::Unprintable,
+    /// Go `unicode.IsPrint` (also what strconv.Quote keeps unescaped): L, M, N, P, S and U+0020.
+    pub fn printability(self) -> Printability {
+        let printable = GeneralCategoryGroup::Letter
+            .union(GeneralCategoryGroup::Mark)
+            .union(GeneralCategoryGroup::Number)
+            .union(GeneralCategoryGroup::Punctuation)
+            .union(GeneralCategoryGroup::Symbol);
+        let category = CodePointMapData::<GeneralCategory>::new().get32(self.0);
+        if self.0 == 0x20 || printable.contains(category) {
+            Printability::Printable
+        } else {
+            Printability::Unprintable
         }
     }
+}
 
-    /// Go `lookupCaseRange` over `unicode.CaseRanges`.
-    fn case_range(self) -> Option<&'static (u32, u32, [i32; 3])> {
-        let at = CASE_RANGES.partition_point(|&(_, hi, _)| hi < self.0);
-        CASE_RANGES.get(at).filter(|&&(lo, _, _)| lo <= self.0)
+impl CaseOrbit {
+    /// The members in ascending order; never empty.
+    pub fn runes(&self) -> &[Rune] {
+        &self.0
+    }
+}
+
+impl ClosureSink for CaseOrbit {
+    fn add_char(&mut self, c: char) {
+        self.0.push(Rune::from(c));
     }
 
-    /// Go `convertCase`; `case` is 0 (upper), 1 (lower) or 2 (title).
-    fn convert_case(self, case: usize, &(lo, _, deltas): &(u32, u32, [i32; 3])) -> Rune {
-        let delta = deltas[case];
-        if delta == UPPER_LOWER {
-            // Alternating Upper/Lower sequence: even offsets are upper case, odd lower.
-            let offset = (self.0 - lo) & !1;
-            return Rune(lo + (offset | (case as u32 & 1)));
-        }
-        Rune(self.0.wrapping_add_signed(delta))
-    }
+    /// Multi-rune case equivalents are not part of a rune's orbit.
+    fn add_string(&mut self, _string: &str) {}
 }
 
 impl From<char> for Rune {

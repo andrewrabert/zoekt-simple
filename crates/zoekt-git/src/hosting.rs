@@ -160,8 +160,7 @@ impl WebUrlType {
     }
 
     /// Go `strconv.Quote`, which writes the literals into the stored
-    /// templates. Printability of non-ASCII runes approximates
-    /// `unicode.IsPrint` without Go's tables.
+    /// templates.
     fn quote(text: &str) -> String {
         let mut quoted = String::with_capacity(text.len() + 2);
         quoted.push('"');
@@ -180,7 +179,11 @@ impl WebUrlType {
                 _ if rune < ' ' || rune == '\u{7f}' => {
                     quoted.push_str(&format!("\\x{:02x}", u32::from(rune)))
                 }
-                _ if Self::is_printable(rune) => quoted.push(rune),
+                _ if zoekt_query::Rune::from(rune).printability()
+                    == zoekt_query::Printability::Printable =>
+                {
+                    quoted.push(rune)
+                }
                 _ if u32::from(rune) < 0x10000 => {
                     quoted.push_str(&format!("\\u{:04x}", u32::from(rune)))
                 }
@@ -189,17 +192,5 @@ impl WebUrlType {
         }
         quoted.push('"');
         quoted
-    }
-
-    /// Non-ASCII runes Go's `unicode.IsPrint` accepts, approximated: control,
-    /// space, format, private-use and noncharacter code points are not.
-    fn is_printable(rune: char) -> bool {
-        let code = u32::from(rune);
-        !(rune.is_control()
-            || rune.is_whitespace()
-            || matches!(code, 0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
-            || matches!(code, 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x100000..=0x10FFFD)
-            || (code & 0xFFFE) == 0xFFFE
-            || matches!(code, 0xFDD0..=0xFDEF))
     }
 }

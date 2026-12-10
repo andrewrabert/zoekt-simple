@@ -205,19 +205,13 @@ impl SubstrPattern {
             if pr > mr {
                 std::mem::swap(&mut pr, &mut mr);
             }
-            let folded = if u32::from(mr) <= 0xff {
+            let case_variants = if u32::from(mr) <= 0xff {
                 // Lowercasing is enough when both runes are in Latin-1.
-                pr.to_lower()
+                pr.to_lower() == mr
             } else {
-                // SimpleFold returns the next larger rune of the orbit, or
-                // wraps to the smallest.
-                let mut r = pr.simple_fold();
-                while r > pr && r < mr {
-                    r = r.simple_fold();
-                }
-                r
+                pr.case_orbit().runes().contains(&mr)
             };
-            if folded != mr {
+            if !case_variants {
                 return mismatch(pi, lower_delta, mi);
             }
         }

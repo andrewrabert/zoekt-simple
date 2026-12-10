@@ -32,13 +32,26 @@ impl Ngram {
     /// folds, in Go's odometer order, ending with the ngram itself.
     pub(crate) fn case_variants(self) -> Vec<Ngram> {
         let original = self.runes();
+        // Go steps each rune with `unicode.SimpleFold`: to the next larger case variant,
+        // wrapping to the least. Values that are not scalar values have no variants.
+        let orbits = original.map(|rune| match char::from_u32(rune) {
+            Some(c) => zoekt_query::Rune::from(c)
+                .case_orbit()
+                .runes()
+                .iter()
+                .map(|&variant| u32::from(variant))
+                .collect(),
+            None => vec![rune],
+        });
+        let mut at: [usize; NGRAM_SIZE] =
+            std::array::from_fn(|i| orbits[i].partition_point(|&variant| variant < original[i]));
         let mut current = original;
         let mut variants = Vec::with_capacity(8);
         loop {
             for i in 0..NGRAM_SIZE {
-                let next = Ngram::simple_fold(current[i]);
-                current[i] = next;
-                if next != original[i] {
+                at[i] = (at[i] + 1) % orbits[i].len();
+                current[i] = orbits[i][at[i]];
+                if current[i] != original[i] {
                     break;
                 }
             }
@@ -74,14 +87,6 @@ impl Ngram {
     /// Go `runesToNGram`.
     fn from_runes(runes: [u32; 3]) -> Ngram {
         Ngram(u64::from(runes[0]) << 42 | u64::from(runes[1]) << 21 | u64::from(runes[2]))
-    }
-
-    /// Go `unicode.SimpleFold`; values that are not scalar values fold to
-    /// themselves.
-    fn simple_fold(rune: u32) -> u32 {
-        char::from_u32(rune).map_or(rune, |c| {
-            u32::from(zoekt_query::Rune::from(c).simple_fold())
-        })
     }
 }
 

@@ -9,6 +9,8 @@ rust-version.workspace = true
 
 [dependencies]
 zoekt-lang = { workspace = true }
+icu_casemap = { workspace = true }
+icu_properties = { workspace = true }
 regex = { workspace = true }
 regex-syntax = { workspace = true }
 regex-automata = { workspace = true }

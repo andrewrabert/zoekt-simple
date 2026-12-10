@@ -9,7 +9,7 @@ pub(crate) fn to_lower(s: &str) -> String {
         return s.to_ascii_lowercase();
     }
     s.chars()
-        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .map(|c| icu_casemap::CaseMapper::new().simple_lowercase(c))
         .collect()
 }
 
