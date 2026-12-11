@@ -1,0 +1,44 @@
+[package]
+name = "zoekt-simple"
+version = "0.1.0"
+description = "The zoekt-simple deployment: config, mirroring, indexing schedule, REST and MCP, CLI"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "zoekt-simple"
+path = "src/main.rs"
+
+[dependencies]
+tikv-jemallocator = "0.6"
+zoekt-lang = { workspace = true }
+zoekt-query = { workspace = true }
+zoekt-index = { workspace = true }
+zoekt-git = { workspace = true }
+zoekt-http = { workspace = true }
+axum = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true }
+gix = { workspace = true }
+reqwest = { workspace = true }
+rmcp = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
+serde_norway = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+regex = { workspace = true }
+form_urlencoded = { workspace = true }
+futures = { workspace = true }
+tower = { workspace = true }
+base64 = { workspace = true }
+percent-encoding = { workspace = true }
+rand = "0.9"
+md5 = { package = "md-5", version = "0.10" }

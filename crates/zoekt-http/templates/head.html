@@ -1,0 +1,63 @@
+
+<head>
+<meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/static/bootstrap.min.css">
+<style>
+  #navsearchbox { width: 350px !important; }
+  #maxhits { width: 100px !important; }
+  #context { width: 70px !important; }
+  .label-dup { border: 1px solid #aaa !important; color: black; }
+  .noselect { color: #999; user-select: none; }
+  a.label-dup:hover { color: black; background: #ddd; }
+  .result { display: block; content: " "; visibility: hidden; }
+  .container-results { overflow: auto; max-height: calc(100% - 72px); }
+  .inline-pre { border: unset; background-color: unset; margin: unset; padding: unset; overflow: unset; }
+  :target { background-color: #ccf; }
+  table tbody tr td { border: none !important; padding: 2px !important; }
+  .match-bg { background-color: rgba(238, 238, 255, 0.6); }
+  .file-bg { overflow: auto; background: #eef; }
+
+  @media (prefers-color-scheme: dark) {
+    body { background: #1b1b1b; color: #ccc; }
+    a { color: #7ab0df; }
+    a:hover, a:focus { color: #a3c9ea; }
+    .navbar-default { background: #252525; border-color: #333; }
+    .navbar-default .navbar-brand, .navbar-default .navbar-text { color: #ccc; }
+    .navbar-default .navbar-brand:hover { color: #fff; }
+    .form-control { background: #2d2d2d; color: #ccc; border-color: #444; }
+    .form-control:focus { border-color: #666; box-shadow: 0 0 4px rgba(100,100,100,0.4); }
+    input[type="number"] { color-scheme: dark; }
+    label { color: #ccc; }
+    pre, code { background: #252525; color: #ccc; border-color: #333; }
+    .btn-primary { background: #3a3a3a; border-color: #555; color: #ccc; }
+    .btn-primary:hover { background: #444; border-color: #666; color: #fff; }
+    .label-default { background: #555; }
+    .label-primary { background: #2a4a6b; color: #ccc; border: none; }
+    .label-dup { color: #ccc !important; border-color: #555 !important; }
+    .jumbotron { background: #252525; color: #ccc; }
+    .input-group-addon { background: #333; color: #ccc; border-color: #444; }
+    .input-group-btn .btn { background: #333; color: #ccc; border-color: #444; }
+    .input-group-btn .btn:hover { background: #3a3a3a; color: #fff; }
+    select, textarea { background: #2d2d2d; color: #ccc; border-color: #444; }
+    .noselect { color: #666; }
+    u { text-decoration: none; }
+    .inline-pre { color: #ccc; }
+    .inline-pre b { color: #e8c96a; }
+    h1, h2, h3, h4, h5, h6, p, small, dt, dd, th, td, tr, b, strong { color: #ccc; }
+    :target { background: #333; }
+    .match-bg { background: #252525; }
+    .file-bg { background: #222; }
+    .table-hover > tbody > tr:hover { background: #2d2d2d; }
+    table, tr, td, th, thead, tbody,
+    .table > thead > tr > th,
+    .table > tbody > tr > td,
+    .table > tbody > tr > th,
+    table tbody tr td { border-color: #333 !important; }
+    .dl-horizontal dt a { color: #7ab0df; }
+    hr { border-color: #333; }
+  }
+</style>
+</head>
+  

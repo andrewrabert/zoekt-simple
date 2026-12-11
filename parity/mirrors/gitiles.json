@@ -1,0 +1,323 @@
+{
+  "mirror": "gitiles",
+  "scenarios": [
+    {
+      "name": "gi-gitiles",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--exclude",
+        "skip",
+        "{BASE}/gitiles/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /gitiles/?format=JSON": {
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "xssi": {
+              "a/b": {
+                "name": "a/b",
+                "clone_url": "{BASE}/git/a/b.git"
+              },
+              "All-Users": {
+                "name": "All-Users",
+                "clone_url": "{BASE}/git/All-Users.git"
+              },
+              "All-Projects": {
+                "name": "All-Projects",
+                "clone_url": "{BASE}/git/All-Projects.git"
+              },
+              "c": {
+                "name": "c",
+                "clone_url": "{BASE}/git/c.git"
+              },
+              "skip-me": {
+                "name": "skip-me",
+                "clone_url": "{BASE}/git/skip-me.git"
+              }
+            }
+          }
+        },
+        "GET /?format=JSON": {
+          "body": {
+            "raw": "{\"a/b\":{\"name\":\"a/b\",\"clone_url\":\"{BASE}/git/a/b.git\"},\"All-Users\":{\"name\":\"All-Users\",\"clone_url\":\"{BASE}/git/All-Users.git\"},\"All-Projects\":{\"name\":\"All-Projects\",\"clone_url\":\"{BASE}/git/All-Projects.git\"},\"c\":{\"name\":\"c\",\"clone_url\":\"{BASE}/git/c.git\"},\"skip-me\":{\"name\":\"skip-me\",\"clone_url\":\"{BASE}/git/skip-me.git\"}}"
+          }
+        }
+      }
+    },
+    {
+      "name": "gi-gitiles-root",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--name",
+        "^(a|c)",
+        "{BASE}/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /gitiles/?format=JSON": {
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "xssi": {
+              "a/b": {
+                "name": "a/b",
+                "clone_url": "{BASE}/git/a/b.git"
+              },
+              "All-Users": {
+                "name": "All-Users",
+                "clone_url": "{BASE}/git/All-Users.git"
+              },
+              "All-Projects": {
+                "name": "All-Projects",
+                "clone_url": "{BASE}/git/All-Projects.git"
+              },
+              "c": {
+                "name": "c",
+                "clone_url": "{BASE}/git/c.git"
+              },
+              "skip-me": {
+                "name": "skip-me",
+                "clone_url": "{BASE}/git/skip-me.git"
+              }
+            }
+          }
+        },
+        "GET /?format=JSON": {
+          "body": {
+            "raw": "{\"a/b\":{\"name\":\"a/b\",\"clone_url\":\"{BASE}/git/a/b.git\"},\"All-Users\":{\"name\":\"All-Users\",\"clone_url\":\"{BASE}/git/All-Users.git\"},\"All-Projects\":{\"name\":\"All-Projects\",\"clone_url\":\"{BASE}/git/All-Projects.git\"},\"c\":{\"name\":\"c\",\"clone_url\":\"{BASE}/git/c.git\"},\"skip-me\":{\"name\":\"skip-me\",\"clone_url\":\"{BASE}/git/skip-me.git\"}}"
+          }
+        }
+      }
+    },
+    {
+      "name": "gi-gitiles-rerun",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "{BASE}/gitiles/"
+      ],
+      "existing": [
+        {
+          "path": "127.0.0.1:{PORT}/gitiles/c.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.web-url-type": "old"
+          }
+        },
+        {
+          "path": "127.0.0.1:{PORT}/gitiles/a/b.git",
+          "from": "fixture",
+          "config": {
+            "zoekt.web-url-type": "gitiles",
+            "zoekt.web-url": "http://127.0.0.1:{PORT}/gitiles/a/b",
+            "zoekt.name": "127.0.0.1:{PORT}/gitiles/a/b"
+          }
+        }
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /gitiles/?format=JSON": {
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "body": {
+            "xssi": {
+              "a/b": {
+                "name": "a/b",
+                "clone_url": "{BASE}/git/a/b.git"
+              },
+              "All-Users": {
+                "name": "All-Users",
+                "clone_url": "{BASE}/git/All-Users.git"
+              },
+              "All-Projects": {
+                "name": "All-Projects",
+                "clone_url": "{BASE}/git/All-Projects.git"
+              },
+              "c": {
+                "name": "c",
+                "clone_url": "{BASE}/git/c.git"
+              },
+              "skip-me": {
+                "name": "skip-me",
+                "clone_url": "{BASE}/git/skip-me.git"
+              }
+            }
+          }
+        },
+        "GET /?format=JSON": {
+          "body": {
+            "raw": "{\"a/b\":{\"name\":\"a/b\",\"clone_url\":\"{BASE}/git/a/b.git\"},\"All-Users\":{\"name\":\"All-Users\",\"clone_url\":\"{BASE}/git/All-Users.git\"},\"All-Projects\":{\"name\":\"All-Projects\",\"clone_url\":\"{BASE}/git/All-Projects.git\"},\"c\":{\"name\":\"c\",\"clone_url\":\"{BASE}/git/c.git\"},\"skip-me\":{\"name\":\"skip-me\",\"clone_url\":\"{BASE}/git/skip-me.git\"}}"
+          }
+        }
+      }
+    },
+    {
+      "name": "gi-gitiles-badjson",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "{BASE}/gitiles/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /gitiles/?format=JSON": {
+          "body": {
+            "raw": ")]}'\n{bad"
+          }
+        }
+      }
+    },
+    {
+      "name": "cg-cgit",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--type",
+        "cgit",
+        "--exclude",
+        "skip",
+        "{BASE}/cgit/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /cgit/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html><body><table>\n<tr><td class='sublevel-repo'><a title='x.git' href='/cgit/x.git/'>x</a></td></tr>\n<tr><td class='sublevel-repo'><a title='y' href='y/'>y</a></td></tr>\n<tr><td class='sublevel-repo'><a title='skip.git' href='/cgit/skip.git/'>s</a></td></tr></table></body></html>"
+          }
+        },
+        "GET /cgit/x.git/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html><head>\n<link rel='vcs-git' href='{BASE}/git/x.git' title='x git repository'/>\n</head></html>"
+          }
+        },
+        "GET /cgit/y/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html><head>\n<link rel='vcs-git' href='{BASE}/git/y.git' title='x git repository'/>\n</head></html>"
+          }
+        },
+        "GET /cgit/skip.git/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html><head>\n<link rel='vcs-git' href='{BASE}/git/skip.git' title='x git repository'/>\n</head></html>"
+          }
+        }
+      }
+    },
+    {
+      "name": "cg-root-404",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--type",
+        "cgit",
+        "{BASE}/cgit/"
+      ],
+      "order": "unordered",
+      "routes": {}
+    },
+    {
+      "name": "cg-404-single",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--type",
+        "cgit",
+        "{BASE}/cgit/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /cgit/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html><tr><td class='sublevel-repo'><a title='y' href='y/'>y</a></td></tr></html>"
+          }
+        },
+        "GET /cgit/y/": {
+          "status": 404,
+          "body": {
+            "raw": "nope"
+          }
+        }
+      }
+    },
+    {
+      "name": "cg-novcs-single",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--type",
+        "cgit",
+        "{BASE}/cgit/"
+      ],
+      "order": "unordered",
+      "known_difference": "Go panics on the missing vcs-git match (exit 2); Rust reports an error (exit 1)",
+      "routes": {
+        "GET /cgit/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html><tr><td class='sublevel-repo'><a title='y' href='y/'>y</a></td></tr></html>"
+          }
+        },
+        "GET /cgit/y/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html>none</html>"
+          }
+        }
+      }
+    },
+    {
+      "name": "cg-badurl-single",
+      "args": [
+        "--dest",
+        "{DEST}",
+        "--type",
+        "cgit",
+        "{BASE}/cgit/"
+      ],
+      "order": "unordered",
+      "routes": {
+        "GET /cgit/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html><tr><td class='sublevel-repo'><a title='y' href='y/'>y</a></td></tr></html>"
+          }
+        },
+        "GET /cgit/y/": {
+          "headers": {
+            "Content-Type": "text/html"
+          },
+          "body": {
+            "raw": "<html><head>\n<link rel='vcs-git' href='http://[bad' title='x git repository'/>\n</head></html>"
+          }
+        }
+      }
+    }
+  ]
+}

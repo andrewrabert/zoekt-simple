@@ -1,0 +1,21 @@
+[package]
+name = "zoekt-git"
+version = "0.1.0"
+description = "Git repositories as a source of content"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+zoekt-index = { workspace = true }
+zoekt-query = { workspace = true }
+gix = { workspace = true, features = ["sha1"] }
+bstr = { workspace = true }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+regex = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

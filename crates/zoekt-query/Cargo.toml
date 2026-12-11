@@ -1,0 +1,19 @@
+[package]
+name = "zoekt-query"
+version = "0.1.0"
+description = "The Zoekt query language"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+zoekt-lang = { workspace = true }
+icu_casemap = { workspace = true }
+icu_properties = { workspace = true }
+regex = { workspace = true }
+regex-syntax = { workspace = true }
+regex-automata = { workspace = true }
+roaring = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
