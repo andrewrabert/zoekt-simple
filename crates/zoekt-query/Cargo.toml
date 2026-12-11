@@ -15,4 +15,5 @@ regex = { workspace = true }
 regex-syntax = { workspace = true }
 regex-automata = { workspace = true }
 roaring = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }

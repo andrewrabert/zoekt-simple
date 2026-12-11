@@ -165,7 +165,7 @@ impl From<&ResultFile> for ResultFileJson {
     fn from(file: &ResultFile) -> ResultFileJson {
         ResultFileJson {
             file_name: file.file_name.to_string(),
-            repo: file.repo.0.clone(),
+            repo: file.repo.as_str().to_owned(),
             result_id: file.result_id.0.clone(),
             language: file.language.clone(),
             duplicate_id: match &file.occurrence {
@@ -222,7 +222,7 @@ impl From<&RepoListInput> for RepoListInputJson {
 impl From<&RepoRow> for RepoRowJson {
     fn from(row: &RepoRow) -> RepoRowJson {
         RepoRowJson {
-            name: row.name.0.clone(),
+            name: row.name.as_str().to_owned(),
             url: row.url.0.clone(),
             index_time: *row.index_time.as_datetime(),
             branches: (!row.branches.is_empty())
@@ -289,7 +289,7 @@ mod tests {
     fn result_file(occurrence: Occurrence, matches: Vec<ResultLine>) -> ResultFile {
         ResultFile {
             file_name: FileName::from(b"a.go".to_vec()),
-            repo: RepoName("r".to_owned()),
+            repo: RepoName::try_from("r".to_owned()).unwrap(),
             result_id: ResultId("r:a.go".to_owned()),
             language: "Go".to_owned(),
             occurrence,
@@ -413,7 +413,7 @@ mod tests {
             chrono::DateTime::parse_from_rfc3339("2024-05-06T07:08:09+02:00").unwrap(),
         );
         let row = RepoRow {
-            name: RepoName("r".to_owned()),
+            name: RepoName::try_from("r".to_owned()).unwrap(),
             url: RepoUrl("https://r".to_owned()),
             index_time,
             branches: GoVec::from(vec![BranchRow {
@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn unset_metadata_and_no_branches_serialize_null() {
         let row = RepoRow {
-            name: RepoName::default(),
+            name: RepoName::try_from(String::from("repo")).unwrap(),
             url: RepoUrl::default(),
             index_time: Timestamp::default(),
             branches: GoVec::default(),

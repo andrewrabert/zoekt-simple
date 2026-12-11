@@ -81,8 +81,11 @@ impl ServerClient {
             .repos
             .unwrap_or_default()
             .into_iter()
-            .map(|entry| zoekt_index::RepoName(entry.repository.name))
-            .collect())
+            .map(|entry| {
+                zoekt_index::RepoName::try_from(entry.repository.name)
+                    .map_err(zoekt_http::ReplyError::from)
+            })
+            .collect::<Result<_, _>>()?)
     }
 
     /// GET /api/file?repo=&path=; the raw file bytes.

@@ -1,6 +1,8 @@
 use std::str::FromStr;
 
-use zoekt_index::{CommitUrlTemplate, FileUrlTemplate, GoUrl, LineFragmentTemplate, RepoUrl};
+use zoekt_index::{
+    CommitUrlTemplate, FileUrlTemplate, GoUrl, GoUrlError, LineFragmentTemplate, RepoName, RepoUrl,
+};
 
 /// The git hosting sites with known URL layouts (zoekt.web-url-type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +27,7 @@ pub(crate) enum OriginHost {
 }
 
 /// A repository URL and the link templates of its hosting site.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct WebTemplates {
     pub(crate) url: RepoUrl,
     pub(crate) commit: CommitUrlTemplate,
@@ -36,6 +38,39 @@ pub(crate) struct WebTemplates {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown URL scheme type {0:?}")]
 pub(crate) struct UnknownWebUrlType(String);
+
+/// Why a repository's URL and link templates could not be set; logged.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TemplateError {
+    #[error(transparent)]
+    WebUrl(GoUrlError),
+    #[error(transparent)]
+    UnknownType(#[from] UnknownWebUrlType),
+    #[error(transparent)]
+    OriginUrl(GoUrlError),
+    #[error("unknown git hosting site {:?}", .0.to_string())]
+    UnknownHost(Box<GoUrl>),
+}
+
+/// What an origin remote URL says about its repository. The name is the
+/// host plus the path without ".git". googlesource.com hosts get gitiles
+/// templates. github.com gets GitHub templates for the path without ".git".
+/// Other hosts name the repository but have no templates.
+pub(crate) fn origin(url: &GoUrl) -> (Option<RepoName>, Result<WebTemplates, TemplateError>) {
+    let trimmed = url.clone().with_path(
+        url.path()
+            .strip_suffix(".git")
+            .unwrap_or(url.path())
+            .to_owned(),
+    );
+    let name = RepoName::try_from(&trimmed).ok();
+    let templates = match WebUrlType::of_origin(url) {
+        OriginHost::Known(WebUrlType::Github) => Ok(WebUrlType::Github.templates(&trimmed)),
+        OriginHost::Known(kind) => Ok(kind.templates(url)),
+        OriginHost::Unknown => Err(TemplateError::UnknownHost(Box::new(url.clone()))),
+    };
+    (name, templates)
+}
 
 /// Template variables passed to URLJoinPath unquoted.
 const VERSION: &str = ".Version";
@@ -410,5 +445,42 @@ mod tests {
     fn quote_escapes_unprintable_unicode_by_width() {
         assert_eq!(WebUrlType::quote("\u{200b}"), "\"\\u200b\"");
         assert_eq!(WebUrlType::quote("\u{e0001}"), "\"\\U000e0001\"");
+    }
+
+    #[test]
+    fn github_origin_names_the_repository_and_links_without_dot_git() {
+        let url: GoUrl = "https://github.com/org/lib.git"
+            .parse()
+            .expect("the URL parses");
+        let (name, templates) = origin(&url);
+        assert_eq!(
+            name.map(String::from).as_deref(),
+            Some("github.com/org/lib")
+        );
+        let templates = templates.expect("github.com has templates");
+        assert_eq!(
+            templates.url,
+            RepoUrl("https://github.com/org/lib".to_owned())
+        );
+        assert_eq!(
+            templates.line,
+            LineFragmentTemplate("#L{{.LineNumber}}".to_owned())
+        );
+    }
+
+    #[test]
+    fn unknown_origin_host_names_the_repository_without_templates() {
+        let url: GoUrl = "https://example.com/lib.git"
+            .parse()
+            .expect("the URL parses");
+        let (name, templates) = origin(&url);
+        assert_eq!(name.map(String::from).as_deref(), Some("example.com/lib"));
+        assert!(matches!(templates, Err(TemplateError::UnknownHost(_))));
+    }
+
+    #[test]
+    fn origin_without_host_or_path_names_nothing() {
+        let url: GoUrl = "mailto:".parse().expect("the URL parses");
+        assert!(origin(&url).0.is_none());
     }
 }

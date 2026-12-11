@@ -95,13 +95,12 @@ mod tests {
 
     fn repository(options: &BuildOptions) -> Repository {
         Repository {
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("c0ffee".to_owned()),
             }]),
             index_options: options.options_hash(),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         }
     }
 

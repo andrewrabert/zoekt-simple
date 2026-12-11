@@ -22,7 +22,7 @@ impl Shard {
             Q::Repo(repo) => {
                 let regex = repo.regex.clone();
                 self.simplify_repo(Q::Repo(repo), move |r: &ShardRepo| {
-                    match regex.is_match(r.repository().name.0.as_bytes()) {
+                    match regex.is_match(r.repository().name.as_str().as_bytes()) {
                         MatchOutcome::Matched => RepoSelection::Selected,
                         MatchOutcome::Unmatched => RepoSelection::Rejected,
                     }
@@ -31,7 +31,7 @@ impl Shard {
             Q::RepoSet(set) => {
                 let wanted = set.clone();
                 self.simplify_repo(Q::RepoSet(set), move |r: &ShardRepo| {
-                    match wanted.contains(&r.repository().name.0) {
+                    match wanted.contains(r.repository().name.as_str()) {
                         Membership::Member => RepoSelection::Selected,
                         Membership::NonMember => RepoSelection::Rejected,
                     }
@@ -158,12 +158,11 @@ mod tests {
     fn repository() -> Repository {
         Repository {
             id: zoekt_query::RepoId::from(7),
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("abc123".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         }
     }
 

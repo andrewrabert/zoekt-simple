@@ -397,12 +397,11 @@ mod tests {
     fn shard(documents: &[(&str, &str)]) -> (tempfile::TempDir, Shard) {
         let repository = Repository {
             id: zoekt_query::RepoId::from(7),
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("abc123".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         };
         let mut builder = ShardBuilder::new(
             repository,
@@ -510,7 +509,10 @@ mod tests {
         let (_dir, shard) = shard(DOCS);
         let result = search(&shard, "foo", &SearchOptions::default());
         let file = &result.files[0];
-        assert_eq!(file.repository, RepoName("repo".to_owned()));
+        assert_eq!(
+            file.repository,
+            RepoName::try_from("repo".to_owned()).unwrap()
+        );
         assert_eq!(file.repository_id, zoekt_query::RepoId::from(7));
         assert_eq!(file.sub_repository, SubRepository::Root);
         assert_eq!(
@@ -912,7 +914,7 @@ mod tests {
         assert_eq!(
             result.repo_urls.into_iter().collect::<Vec<_>>(),
             vec![(
-                RepoName("repo".to_owned()),
+                RepoName::try_from("repo".to_owned()).unwrap(),
                 crate::repository::FileUrlTemplate::default()
             )]
         );
@@ -941,7 +943,7 @@ mod tests {
                     version: CommitId("bbb".to_owned()),
                 },
             ]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from(String::from("repo")).unwrap())
         };
         assert_eq!(
             version_at(&repository, BranchMask(0)),

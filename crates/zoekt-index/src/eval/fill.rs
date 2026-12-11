@@ -412,12 +412,11 @@ mod tests {
     fn shard(documents: &[(&str, &str)]) -> (tempfile::TempDir, Shard) {
         let repository = Repository {
             id: zoekt_query::RepoId::from(7),
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("abc123".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         };
         let mut builder = ShardBuilder::new(
             repository,

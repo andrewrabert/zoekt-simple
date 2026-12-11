@@ -6,14 +6,14 @@ use std::path::Path;
 use crate::category::{FileCategory, StoredCategory};
 use crate::corpus::{CorpusOffset, DocId, RuneOffset};
 use crate::doc_section::{ByteSection, RuneSection};
-use crate::eval::error::CorruptIndex;
+use crate::eval::error::{CorruptIndex, DocRepo};
 use crate::file_match::{Checksum, MatchSite, SymbolInfo};
 use crate::go_utf8::GoRunes;
 use crate::metadata::{ContentCharset, IndexMetadata};
 use crate::ngram::Ngram;
 use crate::position::{ByteLen, ByteOffset};
 use crate::repo_list::RepoListEntry;
-use crate::repository::{RepoName, Repository, SubRepoPath};
+use crate::repository::{Repository, SubRepoPath};
 use crate::shard::branches::{BranchMask, RepoBranches, SubRepoIndex};
 use crate::shard::deltas::{CorruptVarint, SizedDeltas};
 use crate::shard::file::{IndexFile, ReadError};
@@ -164,16 +164,14 @@ impl Shard {
         &self.repos[usize::from(self.doc_repo_index(doc).0)]
     }
 
-    /// The name of a document's repository for crash reports, "unknown"
-    /// when the index does not say (Go panicCorrupt).
-    pub(crate) fn doc_repo_name(&self, doc: DocId) -> RepoName {
+    /// The repository of a document, for crash reports.
+    pub(crate) fn reported_repo(&self, doc: DocId) -> DocRepo {
         self.doc_repos
             .get(doc.0 as usize)
             .and_then(|index| self.repos.get(usize::from(index.0)))
-            .map_or_else(
-                || RepoName("unknown".to_owned()),
-                |repo| repo.repository().name.clone(),
-            )
+            .map_or(DocRepo::Unknown, |repo| {
+                DocRepo::Named(repo.repository().name.clone())
+            })
     }
 
     /// Go isDocTombstoned.
@@ -443,6 +441,7 @@ impl fmt::Display for Shard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repository::RepoName;
 
     #[test]
     fn doc_set_marks_inserted_docs() {
@@ -475,7 +474,6 @@ mod tests {
     /// (main) with non-ASCII content, and a binary "logo.png" (dev).
     fn loaded_shard() -> (tempfile::TempDir, Shard) {
         let repository = Repository {
-            name: RepoName("repo".to_owned()),
             branches: ["main", "dev"]
                 .into_iter()
                 .map(|name| RepositoryBranch {
@@ -483,7 +481,7 @@ mod tests {
                     version: CommitId("c0ffee".to_owned()),
                 })
                 .collect::<GoVec<_>>(),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         };
         let mut builder =
             ShardBuilder::new(repository, Timestamp::default(), ShardId("id".to_owned()))
@@ -663,17 +661,20 @@ mod tests {
         assert_eq!(shard.metadata().id, ShardId("id".to_owned()));
         assert_eq!(shard.repos().len(), 1);
         let repo = &shard.repos()[0];
-        assert_eq!(repo.repository().name, RepoName("repo".to_owned()));
+        assert_eq!(
+            repo.repository().name,
+            RepoName::try_from("repo".to_owned()).unwrap()
+        );
         assert_eq!(
             repo.branches().name(BranchMask(0b10)),
             BranchNameLookup::Known(&BranchName("dev".to_owned()))
         );
         assert_eq!(shard.doc_repo_index(DocId(2)), RepoIndex(0));
-        assert_eq!(shard.doc_repo_name(DocId(1)), RepoName("repo".to_owned()));
         assert_eq!(
-            shard.doc_repo_name(DocId(7)),
-            RepoName("unknown".to_owned())
+            shard.reported_repo(DocId(1)),
+            DocRepo::Named(RepoName::try_from("repo".to_owned()).unwrap())
         );
+        assert_eq!(shard.reported_repo(DocId(7)), DocRepo::Unknown);
     }
 
     #[test]

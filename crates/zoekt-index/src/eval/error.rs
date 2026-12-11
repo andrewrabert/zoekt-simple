@@ -24,13 +24,30 @@ pub enum MatchTreeError {
     Read(#[from] ReadError),
 }
 
+/// The repository of a document in a crash report. It is unknown when the
+/// index does not record it, and the report then says "unknown".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DocRepo {
+    Named(RepoName),
+    Unknown,
+}
+
+impl DocRepo {
+    fn as_str(&self) -> &str {
+        match self {
+            DocRepo::Named(name) => name.as_str(),
+            DocRepo::Unknown => "unknown",
+        }
+    }
+}
+
 /// The panic payload of Go's contentProvider.panicCorrupt. RankedShard's
 /// catch_unwind counts it as a crashed shard, as Go's recover does.
 #[derive(Debug, thiserror::Error)]
-#[error("corrupt shard {} while searching repository {:?}, document {}", .shard.display(), .repo.0, .doc.0)]
+#[error("corrupt shard {} while searching repository {:?}, document {}", .shard.display(), .repo.as_str(), .doc.0)]
 pub(crate) struct CorruptShard {
     shard: std::path::PathBuf,
-    repo: RepoName,
+    repo: DocRepo,
     doc: DocId,
     #[source]
     kind: CorruptIndex,
@@ -39,7 +56,7 @@ pub(crate) struct CorruptShard {
 impl CorruptShard {
     pub(crate) fn new(
         shard: std::path::PathBuf,
-        repo: RepoName,
+        repo: DocRepo,
         doc: DocId,
         kind: CorruptIndex,
     ) -> CorruptShard {
@@ -125,7 +142,7 @@ pub(crate) enum CorruptIndex {
 /// Go's log.Panicf paths inside Search, recovered as a crashed shard.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ShardCrash {
-    #[error("match tree did not decide for repository {:?}, document {}", .repo.0, .doc.0)]
+    #[error("match tree did not decide for repository {:?}, document {}", .repo.as_str(), .doc.0)]
     Undecided { repo: RepoName, doc: DocId },
     #[error("corrupt index: subrepo index out of range for document {}", .doc.0)]
     CorruptSubRepo { doc: DocId },
@@ -197,7 +214,7 @@ mod tests {
     fn corrupt_shard_names_shard_repository_and_document() {
         let err = CorruptShard::new(
             std::path::PathBuf::from("/shards/r.zoekt"),
-            RepoName("github.com/a/b".to_owned()),
+            DocRepo::Named(RepoName::try_from("github.com/a/b".to_owned()).unwrap()),
             DocId(3),
             CorruptIndex::Content(read_error()),
         );
@@ -340,7 +357,7 @@ mod tests {
     fn shard_crashes_describe_the_failed_invariant() {
         assert_eq!(
             ShardCrash::Undecided {
-                repo: RepoName("r".to_owned()),
+                repo: RepoName::try_from("r".to_owned()).unwrap(),
                 doc: DocId(2),
             }
             .to_string(),

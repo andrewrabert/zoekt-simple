@@ -385,7 +385,6 @@ mod tests {
 
     fn repository(branches: &[&str]) -> Repository {
         Repository {
-            name: RepoName("repo".to_owned()),
             branches: branches
                 .iter()
                 .map(|name| RepositoryBranch {
@@ -393,7 +392,7 @@ mod tests {
                     version: CommitId("c0ffee".to_owned()),
                 })
                 .collect::<GoVec<_>>(),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         }
     }
 
@@ -460,10 +459,14 @@ mod tests {
     #[test]
     fn drops_the_root_sub_repository_and_skipped_counts() {
         let mut repo = repository(&["main"]);
-        repo.sub_repo_map
-            .insert(SubRepoPath(String::new()), Repository::default());
-        repo.sub_repo_map
-            .insert(SubRepoPath("vendor/lib".to_owned()), Repository::default());
+        repo.sub_repo_map.insert(
+            SubRepoPath(String::new()),
+            Repository::new(RepoName::try_from(String::from("repo")).unwrap()),
+        );
+        repo.sub_repo_map.insert(
+            SubRepoPath("vendor/lib".to_owned()),
+            Repository::new(RepoName::try_from(String::from("repo")).unwrap()),
+        );
         repo.skipped_files.binary = SkippedFileCount {
             total: 3,
             default_branch: 1,
@@ -723,8 +726,10 @@ mod tests {
     #[test]
     fn indexes_files_of_known_sub_repositories() {
         let mut repo = repository(&["main"]);
-        repo.sub_repo_map
-            .insert(SubRepoPath("sub".to_owned()), Repository::default());
+        repo.sub_repo_map.insert(
+            SubRepoPath("sub".to_owned()),
+            Repository::new(RepoName::try_from(String::from("repo")).unwrap()),
+        );
         let mut shard = builder(repo);
         let mut doc = document(
             "sub/x.go",

@@ -1,7 +1,7 @@
 
 <html>
   {% include "head.html" %}
-  <title>{{ Escaper::Html.apply(input.repo.0.as_bytes()) }}:{{ Escaper::Html.apply(input.name.as_bytes()) }}</title>
+  <title>{{ Escaper::Html.apply(input.repo.as_str().as_bytes()) }}:{{ Escaper::Html.apply(input.name.as_bytes()) }}</title>
 <body id="results">
   {% include "navbar.html" %}
   <div class="container-fluid container-results" >

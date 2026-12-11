@@ -40,7 +40,7 @@ mod tests {
     fn file(content: FileContent) -> FileMatch {
         FileMatch {
             file_name: FileName::from(b"dir/a.go".to_vec()),
-            repository: RepoName("github.com/x/y".to_owned()),
+            repository: RepoName::try_from("github.com/x/y".to_owned()).unwrap(),
             sub_repository: SubRepository::Root,
             version: FileVersion::Unbranched,
             language: "Go".to_owned(),
@@ -69,7 +69,10 @@ mod tests {
     fn splits_the_whole_file_into_lines() {
         let input = PrintInput::new(&request(), file(FileContent::Whole(b"a\nb\n".to_vec())));
         assert_eq!(lines(&input), [&b"a"[..], b"b", b""]);
-        assert_eq!(input.repo, RepoName("github.com/x/y".to_owned()));
+        assert_eq!(
+            input.repo,
+            RepoName::try_from("github.com/x/y".to_owned()).unwrap()
+        );
         assert_eq!(input.name.as_bytes(), b"dir/a.go");
     }
 

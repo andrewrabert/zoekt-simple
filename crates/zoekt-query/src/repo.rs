@@ -6,7 +6,20 @@ use std::fmt::{self, Display, Formatter};
 use crate::regex::GoRegex;
 
 /// A repository ID (Go `uint32` Repository.ID).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(transparent)]
 pub struct RepoId(u32);
 
 /// Matches repositories whose name matches the regex (Go `query.Repo`).

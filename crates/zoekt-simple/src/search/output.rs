@@ -154,7 +154,7 @@ impl SearchOutput {
             SearchOutput::Plain(PlainListing::Repos) => {
                 let repos: BTreeSet<&[u8]> = files
                     .iter()
-                    .map(|file| file.repository.0.as_bytes())
+                    .map(|file| file.repository.as_str().as_bytes())
                     .collect();
                 repos.into_iter().collect::<Vec<_>>().join(&b'\n')
             }
@@ -180,7 +180,7 @@ impl SearchOutput {
             }
             SearchOutput::Plain(_) | SearchOutput::Ripgrep(_) => repos
                 .iter()
-                .map(|repo| repo.0.as_bytes())
+                .map(|repo| repo.as_str().as_bytes())
                 .collect::<Vec<_>>()
                 .join(&b'\n'),
         }
@@ -238,7 +238,7 @@ impl SearchOutput {
 
     /// Go `f.Repository + "/" + f.FileName`.
     fn slash_path(file: &zoekt_index::FileMatch) -> Vec<u8> {
-        let mut path = file.repository.0.as_bytes().to_vec();
+        let mut path = file.repository.as_str().as_bytes().to_vec();
         path.push(b'/');
         path.extend_from_slice(file.file_name.as_bytes());
         path
@@ -443,7 +443,7 @@ mod tests {
     fn file_match(repo: &str, name: &str, matches: zoekt_index::Matches) -> zoekt_index::FileMatch {
         zoekt_index::FileMatch {
             file_name: zoekt_index::FileName::from(name.as_bytes().to_vec()),
-            repository: zoekt_index::RepoName(repo.to_owned()),
+            repository: zoekt_index::RepoName::try_from(repo.to_owned()).unwrap(),
             sub_repository: zoekt_index::SubRepository::Root,
             version: zoekt_index::FileVersion::Unbranched,
             language: String::new(),
@@ -830,8 +830,8 @@ mod tests {
     #[test]
     fn repo_lists_print_names_or_a_json_envelope() {
         let repos = [
-            zoekt_index::RepoName("a/b/c".to_owned()),
-            zoekt_index::RepoName("d/e/f".to_owned()),
+            zoekt_index::RepoName::try_from("a/b/c".to_owned()).unwrap(),
+            zoekt_index::RepoName::try_from("d/e/f".to_owned()).unwrap(),
         ];
         assert_eq!(
             SearchOutput::Plain(PlainListing::Repos).render_repo_list(&repos),

@@ -4,7 +4,7 @@ use std::io::{self, BufWriter, Write};
 
 use crate::metadata::{ContentCharset, IndexMetadata, ZoektVersion};
 use crate::shard::deltas::SizedDeltas;
-use crate::shard::json::{IndexMetadataJson, RepositoryJson};
+use crate::shard::json::IndexMetadataJson;
 use crate::shard::section::SimpleSection;
 use crate::shard::shard_builder::{ShardBuildError, ShardBuilder};
 use crate::shard::toc::Toc;
@@ -117,8 +117,7 @@ impl ShardBuilder {
             id: self.id.clone(),
         };
         toc.metadata = self.write_json(&mut writer, &IndexMetadataJson::from(&metadata))?;
-        toc.repo_metadata =
-            self.write_json(&mut writer, &RepositoryJson::from(&self.repository))?;
+        toc.repo_metadata = self.write_json(&mut writer, &self.repository)?;
 
         let toc_section = writer.simple_section(|writer| toc.write(writer))?;
         toc_section.write(&mut writer)?;
@@ -159,12 +158,11 @@ mod tests {
 
     fn written(content: &[u8]) -> Vec<u8> {
         let repository = Repository {
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("c0ffee".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         };
         let mut builder =
             ShardBuilder::new(repository, Timestamp::default(), ShardId("id".to_owned()))
@@ -239,7 +237,7 @@ mod tests {
     #[test]
     fn propagates_write_failures() {
         let builder = ShardBuilder::new(
-            Repository::default(),
+            Repository::new(RepoName::try_from(String::from("repo")).unwrap()),
             Timestamp::default(),
             ShardId::default(),
         )

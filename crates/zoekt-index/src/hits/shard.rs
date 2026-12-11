@@ -137,12 +137,11 @@ mod tests {
 
     fn write_shard(dir: &Path, documents: &[(&str, &str)]) -> PathBuf {
         let repository = Repository {
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("c0ffee".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         };
         let mut builder =
             ShardBuilder::new(repository, Timestamp::default(), ShardId("id".to_owned()))

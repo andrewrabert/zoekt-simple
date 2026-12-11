@@ -186,7 +186,7 @@ impl ResultLine {
 
 impl ResultId {
     pub(crate) fn new(repo: &RepoName, file: &FileName) -> ResultId {
-        ResultId(format!("{}:{file}", repo.0))
+        ResultId(format!("{}:{file}", repo.as_str()))
     }
 }
 
@@ -195,7 +195,7 @@ impl FileUrl {
     /// branch: `print?` and the encoded b, f, q and r parameters.
     pub(crate) fn new(file: &FileMatch, query: &QueryText) -> FileUrl {
         let mut values = vec![
-            ("r".to_owned(), file.repository.0.clone()),
+            ("r".to_owned(), file.repository.as_str().to_owned()),
             (
                 "f".to_owned(),
                 String::from_utf8_lossy(file.file_name.as_bytes()).into_owned(),
@@ -229,7 +229,7 @@ mod tests {
     fn file(repo: &str, name: &str, checksum: u8, matches: Matches) -> FileMatch {
         FileMatch {
             file_name: FileName::from(name.as_bytes().to_vec()),
-            repository: RepoName(repo.to_owned()),
+            repository: RepoName::try_from(repo.to_owned()).unwrap(),
             sub_repository: SubRepository::Root,
             version: FileVersion::Unbranched,
             language: "Go".to_owned(),
@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn result_id_joins_repository_and_file() {
         let id = ResultId::new(
-            &RepoName("github.com/x".to_owned()),
+            &RepoName::try_from("github.com/x".to_owned()).unwrap(),
             &FileName::from(b"a/b.go".to_vec()),
         );
         assert_eq!(id, ResultId("github.com/x:a/b.go".to_owned()));

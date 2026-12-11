@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::collections::HashSet;
 
 use crate::metadata::{FormatVersion, IndexMetadata, ShardId};
-use crate::repository::{RepoName, Repository, Tombstone};
+use crate::repository::{Rank, RepoName, Repository, TenantId, Tombstone};
 use crate::shard::file::IndexFile;
-use crate::shard::json::{IndexMetadataJson, RepositoryJson};
+use crate::shard::json::{IndexMetadataJson, go_parse_float};
 use crate::shard::load::LoadError;
 use crate::shard::toc::{Toc, TocSelection};
 use crate::shard::{
@@ -26,15 +26,8 @@ use crate::time::Timestamp;
 /// (format 17) holds several repositories.
 #[derive(Debug, Clone)]
 pub struct ShardMetadata {
-    pub(crate) repositories: Vec<StoredRepository>,
+    pub(crate) repositories: Vec<Repository>,
     pub index: IndexMetadata,
-}
-
-/// One repository of a shard's metadata.
-#[derive(Debug, Clone)]
-pub(crate) struct StoredRepository {
-    pub(crate) repository: Repository,
-    pub(crate) file_tombstones: FileTombstones,
 }
 
 /// The file names of a repository that are removed from search (Go
@@ -61,6 +54,18 @@ impl FileTombstones {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FileTombstones {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<FileTombstones, D::Error> {
+        let names: Option<std::collections::BTreeMap<String, serde::de::IgnoredAny>> =
+            serde::Deserialize::deserialize(deserializer)?;
+        Ok(FileTombstones(
+            names.unwrap_or_default().into_keys().collect(),
+        ))
     }
 }
 
@@ -173,7 +178,7 @@ impl ShardMetadata {
             let Some(first) = repositories.first() else {
                 return Err(LoadError::EmptyShard);
             };
-            index.id = ShardId::from(Xid::backfill(&first.repository.name));
+            index.id = ShardId::from(Xid::backfill(&first.name));
         }
 
         if check == VersionCheck::Readable {
@@ -196,7 +201,7 @@ impl ShardMetadata {
 
     /// Every repository of the shard, tombstoned ones included.
     pub fn repositories(&self) -> impl Iterator<Item = &Repository> {
-        self.repositories.iter().map(|stored| &stored.repository)
+        self.repositories.iter()
     }
 
     /// The first live repository named `name`.
@@ -216,7 +221,7 @@ impl ShardMetadata {
         file: &IndexFile,
         toc: &Toc,
         format: FormatVersion,
-    ) -> Result<Vec<StoredRepository>, LoadError> {
+    ) -> Result<Vec<Repository>, LoadError> {
         let mut meta_path = OsString::from(file.name());
         meta_path.push(".meta");
         let meta = match fs::read(PathBuf::from(meta_path)) {
@@ -229,18 +234,42 @@ impl ShardMetadata {
         } else {
             &meta
         };
-        let jsons: Vec<RepositoryJson> = if format.0 >= NEXT_INDEX_FORMAT_VERSION.0 {
-            serde_json::from_slice(blob)?
-        } else {
-            vec![serde_json::from_slice(blob)?]
-        };
-        let mut repositories = Vec::with_capacity(jsons.len());
-        for json in jsons {
-            let file_tombstones = json.file_tombstones();
-            repositories.push(StoredRepository {
-                repository: Repository::try_from(json)?,
-                file_tombstones,
-            });
+        // A repository is a JSON object: one, or from format 17 a list of them.
+        let objects: Vec<serde_json::Map<String, serde_json::Value>> =
+            if format.0 >= NEXT_INDEX_FORMAT_VERSION.0 {
+                serde_json::from_slice(blob)?
+            } else {
+                vec![serde_json::from_slice(blob)?]
+            };
+        let mut repositories = Vec::with_capacity(objects.len());
+        for object in objects {
+            let mut repository: Repository =
+                serde_json::from_value(serde_json::Value::Object(object))?;
+            // Older shards record the ID and tenant only in the raw config. The
+            // rank comes from the raw config's latestCommitDate or priority.
+            if let Some(value) = repository.raw_config.get("repoid")
+                && u32::from(repository.id) == 0
+                && let Ok(id) = Repository::parse_id(value)
+            {
+                repository.id = id;
+            }
+            if let Some(value) = repository.raw_config.get("tenantID")
+                && repository.tenant_id.0 == 0
+                && let Ok(tenant) = value.parse::<i64>()
+            {
+                repository.tenant_id = TenantId(tenant);
+            }
+            if repository.raw_config.contains_key("latestCommitDate") {
+                repository.rank = Rank(repository.latest_commit_date.months_since_1970());
+            } else if let Some(value) = repository.raw_config.get("priority") {
+                repository.priority = go_parse_float(value);
+                if repository.rank.0 == 0 && repository.priority > 0.0 {
+                    let priority = repository.priority;
+                    repository.rank =
+                        Rank((priority / (5000.0 + priority) * f64::from(u16::MAX)) as u16);
+                }
+            }
+            repositories.push(repository);
         }
         Ok(repositories)
     }
@@ -265,7 +294,7 @@ impl Xid {
     /// Go backfillID: time 0, then the CRC-64 (ECMA) of the repository name.
     pub(crate) fn backfill(name: &RepoName) -> Xid {
         let mut id = [0; 12];
-        id[4..].copy_from_slice(&CRC_ECMA.checksum(name.0.as_bytes()).to_be_bytes());
+        id[4..].copy_from_slice(&CRC_ECMA.checksum(name.as_str().as_bytes()).to_be_bytes());
         Xid(id)
     }
 }
@@ -309,17 +338,15 @@ mod tests {
     use crate::file_match::FileName;
     use crate::go_vec::GoVec;
     use crate::repository::{BranchName, CommitId, RepositoryBranch};
-    use crate::shard::json::RepositoryJson;
     use crate::shard::shard_builder::ShardBuilder;
 
     fn repository(name: &str) -> Repository {
         Repository {
-            name: RepoName(name.to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("c0ffee".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from(name.to_owned()).unwrap())
         }
     }
 
@@ -367,11 +394,13 @@ mod tests {
     #[test]
     fn backfills_ids_from_the_crc64_of_the_repository_name() {
         assert_eq!(
-            Xid::backfill(&RepoName("123456789".to_owned())),
+            Xid::backfill(&RepoName::try_from("123456789".to_owned()).unwrap()),
             Xid([0, 0, 0, 0, 0x99, 0x5d, 0xc9, 0xbb, 0xdf, 0x19, 0x39, 0xfa])
         );
         assert_eq!(
-            ShardId::from(Xid::backfill(&RepoName("repo".to_owned()))),
+            ShardId::from(Xid::backfill(
+                &RepoName::try_from("repo".to_owned()).unwrap()
+            )),
             ShardId("00000046r4b0rrasgtgg".to_owned())
         );
     }
@@ -397,7 +426,7 @@ mod tests {
         assert_eq!(metadata.index.index_feature_version, FEATURE_VERSION);
         assert_eq!(metadata.index.id, ShardId("my-id".to_owned()));
         let names: Vec<&RepoName> = metadata.repositories().map(|repo| &repo.name).collect();
-        assert_eq!(names, [&RepoName("repo".to_owned())]);
+        assert_eq!(names, [&RepoName::try_from("repo".to_owned()).unwrap()]);
         assert!(metadata.repositories[0].file_tombstones.is_empty());
     }
 
@@ -418,11 +447,11 @@ mod tests {
         let path = write_shard(dir.path(), repository("repo"), "id");
         let metadata = ShardMetadata::read(&path).expect("reads");
         assert!(matches!(
-            metadata.alive_named(&RepoName("repo".to_owned())),
-            Liveness::Alive(repo) if repo.name.0 == "repo"
+            metadata.alive_named(&RepoName::try_from("repo".to_owned()).unwrap()),
+            Liveness::Alive(repo) if repo.name.as_str() == "repo"
         ));
         assert!(matches!(
-            metadata.alive_named(&RepoName("other".to_owned())),
+            metadata.alive_named(&RepoName::try_from("other".to_owned()).unwrap()),
             Liveness::Missing
         ));
     }
@@ -436,7 +465,7 @@ mod tests {
         let metadata = ShardMetadata::read(&path).expect("reads");
         assert_eq!(metadata.repositories().count(), 1);
         assert!(matches!(
-            metadata.alive_named(&RepoName("repo".to_owned())),
+            metadata.alive_named(&RepoName::try_from("repo".to_owned()).unwrap()),
             Liveness::Missing
         ));
     }
@@ -445,17 +474,77 @@ mod tests {
     fn meta_sidecar_replaces_the_repository_section() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = write_shard(dir.path(), repository("repo"), "id");
-        let mut json =
-            serde_json::to_value(RepositoryJson::from(&repository("renamed"))).expect("encodes");
+        let mut json = serde_json::to_value(repository("renamed")).expect("encodes");
         json["FileTombstones"] = serde_json::json!({ "a.go": {} });
         fs::write(dir.path().join("shard.zoekt.meta"), json.to_string()).expect("writes meta");
         let metadata = ShardMetadata::read(&path).expect("reads");
         let names: Vec<&RepoName> = metadata.repositories().map(|repo| &repo.name).collect();
-        assert_eq!(names, [&RepoName("renamed".to_owned())]);
+        assert_eq!(names, [&RepoName::try_from("renamed".to_owned()).unwrap()]);
         assert_eq!(
             metadata.repositories[0].file_tombstones.check(b"a.go"),
             FileLiveness::Tombstoned
         );
+    }
+
+    /// The repository read from a shard whose ".meta" sidecar is `json`.
+    fn sidecar(json: &str) -> Repository {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(dir.path(), repository("repo"), "id");
+        fs::write(dir.path().join("shard.zoekt.meta"), json).expect("writes meta");
+        let mut metadata = ShardMetadata::read(&path).expect("reads");
+        metadata.repositories.remove(0)
+    }
+
+    #[test]
+    fn older_shards_take_id_and_tenant_from_raw_config() {
+        let repo = sidecar(r#"{"Name":"r","RawConfig":{"repoid":"17","tenantID":"5"}}"#);
+        assert_eq!(u32::from(repo.id), 17);
+        assert_eq!(repo.tenant_id, TenantId(5));
+    }
+
+    #[test]
+    fn stored_id_and_tenant_win_over_raw_config() {
+        let repo = sidecar(
+            r#"{"Name":"r","ID":1,"TenantID":2,"RawConfig":{"repoid":"17","tenantID":"5"}}"#,
+        );
+        assert_eq!(u32::from(repo.id), 1);
+        assert_eq!(repo.tenant_id, TenantId(2));
+    }
+
+    #[test]
+    fn ranks_by_latest_commit_date_when_raw_config_has_one() {
+        let repo = sidecar(
+            r#"{"Name":"r","Rank":3,"LatestCommitDate":"1971-02-01T00:00:00Z","RawConfig":{"latestCommitDate":"x","priority":"100"}}"#,
+        );
+        assert_eq!(repo.rank, Rank(13));
+        assert_eq!(repo.priority, 0.0);
+    }
+
+    #[test]
+    fn ranks_by_priority_when_unranked() {
+        let repo = sidecar(r#"{"Name":"r","RawConfig":{"priority":"5000"}}"#);
+        assert_eq!(repo.priority, 5000.0);
+        assert_eq!(repo.rank, Rank(32767));
+        let ranked = sidecar(r#"{"Name":"r","Rank":4,"RawConfig":{"priority":"5000"}}"#);
+        assert_eq!(ranked.rank, Rank(4));
+    }
+
+    #[test]
+    fn unparsable_priority_is_zero() {
+        let repo = sidecar(r#"{"Name":"r","RawConfig":{"priority":"high"}}"#);
+        assert_eq!(repo.priority, 0.0);
+        assert_eq!(repo.rank, Rank(0));
+    }
+
+    #[test]
+    fn a_repository_that_is_not_a_json_object_is_rejected() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(dir.path(), repository("repo"), "id");
+        fs::write(dir.path().join("shard.zoekt.meta"), r#"[0,0,"x"]"#).expect("writes meta");
+        assert!(matches!(
+            ShardMetadata::read(&path),
+            Err(LoadError::Json(_))
+        ));
     }
 
     #[test]

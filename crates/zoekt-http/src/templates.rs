@@ -154,7 +154,7 @@ mod tests {
     fn result_file(occurrence: Occurrence) -> ResultFile {
         ResultFile {
             file_name: FileName::from(b"a\xff.go".to_vec()),
-            repo: RepoName("r".to_owned()),
+            repo: RepoName::try_from("r".to_owned()).unwrap(),
             result_id: ResultId("r:a.go".to_owned()),
             language: "Go".to_owned(),
             occurrence,
@@ -226,7 +226,7 @@ mod tests {
     #[tokio::test]
     async fn print_page_numbers_each_escaped_line() {
         let input = PrintInput {
-            repo: RepoName("r".to_owned()),
+            repo: RepoName::try_from("r".to_owned()).unwrap(),
             name: FileName::from(b"a<b>.go".to_vec()),
             lines: vec![snippet(b"first <line>"), snippet(b"raw \xff byte")],
             last: last("q", 50),
@@ -325,7 +325,7 @@ mod tests {
 
     fn repo_row() -> RepoRow {
         RepoRow {
-            name: RepoName("r<x>".to_owned()),
+            name: RepoName::try_from("r<x>".to_owned()).unwrap(),
             url: RepoUrl("https://example.com/r".to_owned()),
             index_time: Timestamp::from(
                 chrono::DateTime::parse_from_rfc3339("2024-05-06T07:08:09+02:00").unwrap(),

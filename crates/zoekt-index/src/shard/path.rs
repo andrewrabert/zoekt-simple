@@ -22,8 +22,8 @@ impl ShardPath {
     /// `<dir>/<url.QueryEscape(repo)>_v16.<number:05>.zoekt`. Prefixes over
     /// 200 bytes are cut to 200 and followed by 8 hex digits of their SHA-1.
     pub(crate) fn new(dir: &IndexDir, repo: &RepoName, number: ShardNumber) -> ShardPath {
-        let mut prefix = String::with_capacity(repo.0.len());
-        for &byte in repo.0.as_bytes() {
+        let mut prefix = String::with_capacity(repo.as_str().len());
+        for &byte in repo.as_str().as_bytes() {
             match byte {
                 b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                     prefix.push(char::from(byte))
@@ -112,7 +112,7 @@ mod tests {
     fn query_escapes_the_repository_name() {
         let path = ShardPath::new(
             &dir(Path::new("/idx")),
-            &RepoName("github.com/foo/bar baz-\u{e9}_~.x".to_owned()),
+            &RepoName::try_from("github.com/foo/bar baz-\u{e9}_~.x".to_owned()).unwrap(),
             ShardNumber(3),
         );
         assert_eq!(
@@ -129,7 +129,7 @@ mod tests {
     fn cuts_long_prefixes_and_appends_their_hash() {
         let path = ShardPath::new(
             &dir(Path::new("/idx")),
-            &RepoName("a".repeat(250)),
+            &RepoName::try_from("a".repeat(250)).unwrap(),
             ShardNumber(0),
         );
         assert_eq!(
@@ -142,7 +142,7 @@ mod tests {
     fn keeps_a_prefix_of_exactly_200_bytes() {
         let path = ShardPath::new(
             &dir(Path::new("/idx")),
-            &RepoName("b".repeat(200)),
+            &RepoName::try_from("b".repeat(200)).unwrap(),
             ShardNumber(12345),
         );
         assert_eq!(name(&path), format!("{}_v16.12345.zoekt", "b".repeat(200)));
@@ -151,7 +151,11 @@ mod tests {
     #[test]
     fn lists_the_shard_and_its_meta_sidecar_when_present() {
         let temp = tempfile::tempdir().expect("temp dir");
-        let path = ShardPath::new(&dir(temp.path()), &RepoName("r".to_owned()), ShardNumber(0));
+        let path = ShardPath::new(
+            &dir(temp.path()),
+            &RepoName::try_from("r".to_owned()).unwrap(),
+            ShardNumber(0),
+        );
         assert_eq!(path.index_files().expect("lists"), Vec::<PathBuf>::new());
 
         std::fs::write(path.as_path(), b"x").expect("writes shard");
@@ -172,7 +176,7 @@ mod tests {
     fn finds_consecutive_shards_from_zero() {
         let temp = tempfile::tempdir().expect("temp dir");
         let index = dir(temp.path());
-        let repo = RepoName("r".to_owned());
+        let repo = RepoName::try_from("r".to_owned()).unwrap();
         assert!(index.shards(&repo).is_empty());
         for number in [0, 1, 3] {
             std::fs::write(
@@ -194,7 +198,7 @@ mod tests {
     fn missing_shard_zero_hides_later_shards() {
         let temp = tempfile::tempdir().expect("temp dir");
         let index = dir(temp.path());
-        let repo = RepoName("r".to_owned());
+        let repo = RepoName::try_from("r".to_owned()).unwrap();
         std::fs::write(
             ShardPath::new(&index, &repo, ShardNumber(1)).as_path(),
             b"x",

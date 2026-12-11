@@ -120,7 +120,7 @@ mod tests {
     fn file(name: &str, score: f64, matches: Matches) -> FileMatch {
         FileMatch {
             file_name: FileName::from(name.as_bytes().to_vec()),
-            repository: RepoName("repo".to_owned()),
+            repository: RepoName::try_from("repo".to_owned()).unwrap(),
             sub_repository: SubRepository::Root,
             version: FileVersion::Unbranched,
             language: String::new(),

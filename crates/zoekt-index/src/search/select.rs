@@ -51,7 +51,7 @@ impl Loaded {
     fn select_children(&self, mut children: Vec<Q>) -> Selection {
         for i in 0..children.len() {
             let filtered = match &children[i] {
-                Q::RepoSet(set) => self.filter(|repo| match set.contains(&repo.name.0) {
+                Q::RepoSet(set) => self.filter(|repo| match set.contains(repo.name.as_str()) {
                     Membership::Member => RepoSelection::Selected,
                     Membership::NonMember => RepoSelection::Rejected,
                 }),
@@ -59,14 +59,12 @@ impl Loaded {
                     Membership::Member => RepoSelection::Selected,
                     Membership::NonMember => RepoSelection::Rejected,
                 }),
-                Q::Repo(pattern) => {
-                    self.filter(
-                        |repo| match pattern.regex.is_match(repo.name.0.as_bytes()) {
-                            MatchOutcome::Matched => RepoSelection::Selected,
-                            MatchOutcome::Unmatched => RepoSelection::Rejected,
-                        },
-                    )
-                }
+                Q::Repo(pattern) => self.filter(|repo| {
+                    match pattern.regex.is_match(repo.name.as_str().as_bytes()) {
+                        MatchOutcome::Matched => RepoSelection::Selected,
+                        MatchOutcome::Unmatched => RepoSelection::Rejected,
+                    }
+                }),
                 // Meta filters on repository metadata, so whole shards
                 // without a matching repository are skipped.
                 Q::Meta(meta) => self.filter(|repo| match &repo.metadata {
@@ -154,7 +152,7 @@ mod tests {
             .flat_map(|shard| {
                 shard
                     .repos()
-                    .map(|repo| repo.name.0.clone())
+                    .map(|repo| repo.name.as_str().to_owned())
                     .collect::<Vec<_>>()
             })
             .collect();

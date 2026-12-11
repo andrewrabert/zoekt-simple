@@ -13,7 +13,6 @@ use crate::build::job::{FinishedShard, ShardJob};
 use crate::build::options::{BuildOptions, IndexDir, Parallelism};
 use crate::ctags::command::UniversalCtags;
 use crate::document::{Document, DocumentContent, Indexability, ShardDocument, SkipReason};
-use crate::go_url::GoUrl;
 use crate::repository::{RepoName, Repository, SkippedFiles, SubRepoPath, SymbolIndex};
 use crate::shard::path::{ShardNumber, ShardPath};
 
@@ -61,24 +60,14 @@ struct Throttle {
 }
 
 impl Builder {
-    /// Go NewBuilder: derives the name from the URL when it is empty, checks
-    /// the ctags binary and the repository's templates and branches.
+    /// Checks the ctags binary and the repository's templates and branches.
+    /// The repository already has a name, so the name is not checked here.
     pub fn new(
         options: &BuildOptions,
         repository: Repository,
         sub_repositories: BTreeMap<SubRepoPath, Repository>,
     ) -> Result<Builder, BuildError> {
         let mut repository = repository;
-        if repository.name.0.is_empty()
-            && !repository.url.0.is_empty()
-            && let Ok(url) = repository.url.0.parse::<GoUrl>()
-        {
-            repository.name = RepoName::from(&url);
-        }
-        if repository.name.0.is_empty() {
-            return Err(BuildError::MissingName);
-        }
-
         let ctags = UniversalCtags::probe(&options.ctags)
             .map_err(|error| BuildError::Ctags(Arc::new(error)))?;
 
@@ -368,7 +357,6 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use crate::ctags::command::CtagsLocation;
-    use crate::repository::RepoUrl;
 
     fn options(parallelism: usize) -> BuildOptions {
         BuildOptions {
@@ -379,47 +367,8 @@ mod tests {
     }
 
     #[test]
-    fn requires_a_repository_name() {
-        assert!(matches!(
-            Builder::new(&options(1), Repository::default(), BTreeMap::new()),
-            Err(BuildError::MissingName)
-        ));
-    }
-
-    #[test]
-    fn unparsable_url_leaves_the_name_missing() {
-        let repository = Repository {
-            url: RepoUrl("http://[::1".to_owned()),
-            ..Repository::default()
-        };
-        assert!(matches!(
-            Builder::new(&options(1), repository, BTreeMap::new()),
-            Err(BuildError::MissingName)
-        ));
-    }
-
-    #[test]
-    fn a_name_from_the_url_gets_past_the_name_check() {
-        let repository = Repository {
-            url: RepoUrl("https://github.com/foo/bar".to_owned()),
-            ..Repository::default()
-        };
-        let Err(BuildError::Ctags(error)) = Builder::new(&options(1), repository, BTreeMap::new())
-        else {
-            panic!("expected the ctags check to fail");
-        };
-        assert!(matches!(
-            *error,
-            crate::ctags::command::CtagsBinaryError::NotFound
-        ));
-    }
-
-    #[test]
     fn requires_a_ctags_binary() {
-        let repository = Repository {
-            name: RepoName("repo".to_owned()),
-            ..Repository::default()
-        };
+        let repository = Repository::new(RepoName::try_from(String::from("repo")).unwrap());
         let Err(error) = Builder::new(&options(1), repository, BTreeMap::new()) else {
             panic!("expected the ctags check to fail");
         };

@@ -238,7 +238,7 @@ mod tests {
     fn empty_file() -> FileMatch {
         FileMatch {
             file_name: FileName::default(),
-            repository: RepoName::default(),
+            repository: RepoName::try_from(String::from("repo")).unwrap(),
             sub_repository: SubRepository::Root,
             version: FileVersion::Unbranched,
             language: String::new(),

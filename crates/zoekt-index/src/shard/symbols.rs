@@ -143,12 +143,11 @@ mod tests {
     /// One document with four symbols naming parents "", "Outer" and "Inner".
     fn symbol_table() -> (tempfile::NamedTempFile, IndexFile, SymbolTable) {
         let repository = Repository {
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("c0ffee".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         };
         let mut builder =
             ShardBuilder::new(repository, Timestamp::default(), ShardId("id".to_owned()))

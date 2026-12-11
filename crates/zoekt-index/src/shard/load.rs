@@ -145,9 +145,8 @@ impl Shard {
         let repos: Vec<ShardRepo> = metadata
             .repositories
             .into_iter()
-            .map(|stored| {
-                file_tombstones.push(stored.file_tombstones);
-                let mut repository = stored.repository;
+            .map(|mut repository| {
+                file_tombstones.push(std::mem::take(&mut repository.file_tombstones));
                 let branches = RepoBranches::from(repository.branches.0.as_slice());
                 let flags = RepoFlags::from(&repository.raw_config);
                 let sub_repo_paths: Vec<SubRepoPath> = std::iter::once(SubRepoPath(String::new()))
@@ -353,13 +352,11 @@ mod tests {
     use crate::metadata::ShardId;
     use crate::repository::{BranchName, CommitId, RepoName, Repository, RepositoryBranch};
     use crate::shard::data::DocLiveness;
-    use crate::shard::json::RepositoryJson;
     use crate::shard::shard_builder::ShardBuilder;
     use crate::time::Timestamp;
 
     fn repository() -> Repository {
         Repository {
-            name: RepoName("repo".to_owned()),
             branches: ["main", "dev"]
                 .into_iter()
                 .map(|name| RepositoryBranch {
@@ -367,7 +364,7 @@ mod tests {
                     version: CommitId("c0ffee".to_owned()),
                 })
                 .collect::<GoVec<_>>(),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         }
     }
 
@@ -479,15 +476,12 @@ mod tests {
             &[("a.go", b"abc\n", &["main"], Indexability::Indexable)],
         );
         let mut renamed = repository();
-        renamed.name = RepoName("renamed".to_owned());
-        write_meta(
-            &path,
-            serde_json::to_value(RepositoryJson::from(&renamed)).expect("encodes"),
-        );
+        renamed.name = RepoName::try_from("renamed".to_owned()).unwrap();
+        write_meta(&path, serde_json::to_value(&renamed).expect("encodes"));
         let shard = load(&path).expect("loads");
         assert_eq!(
             shard.repos()[0].repository().name,
-            RepoName("renamed".to_owned())
+            RepoName::try_from("renamed".to_owned()).unwrap()
         );
     }
 
@@ -501,7 +495,7 @@ mod tests {
                 ("b.go", b"def\n", &["main"], Indexability::Indexable),
             ],
         );
-        let mut json = serde_json::to_value(RepositoryJson::from(&repository())).expect("encodes");
+        let mut json = serde_json::to_value(repository()).expect("encodes");
         json["FileTombstones"] = serde_json::json!({ "b.go": {} });
         write_meta(&path, json);
         let shard = load(&path).expect("loads");

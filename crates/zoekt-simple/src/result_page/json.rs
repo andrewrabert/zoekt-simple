@@ -111,7 +111,7 @@ impl From<&PageResults> for PageResultsJson {
 impl From<&RepoDetail> for RepoDetailJson {
     fn from(detail: &RepoDetail) -> RepoDetailJson {
         RepoDetailJson {
-            name: detail.name.0.clone(),
+            name: detail.name.as_str().to_owned(),
             branches: detail.branches.iter().map(RepoBranchJson::from).collect(),
             latest_commit_date: *detail.latest_commit_date.as_datetime(),
             index_time: *detail.index_time.as_datetime(),
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn repos_page_lists_details_with_go_times() {
         let detail = RepoDetail {
-            name: zoekt_index::RepoName("h/o/r".to_owned()),
+            name: zoekt_index::RepoName::try_from("h/o/r".to_owned()).unwrap(),
             branches: vec![RepoBranch {
                 name: zoekt_index::BranchName("main".to_owned()),
                 version: zoekt_index::CommitId("abc".to_owned()),

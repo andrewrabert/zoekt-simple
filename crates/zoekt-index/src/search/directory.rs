@@ -81,7 +81,7 @@ impl DirectorySearcher {
             let set: RepoSet = match list.repos {
                 ListedRepos::Entries(entries) => entries
                     .into_iter()
-                    .map(|entry| entry.repository.name.0)
+                    .map(|entry| String::from(entry.repository.name))
                     .collect(),
                 ListedRepos::Unset => RepoSet::default(),
             };
@@ -141,7 +141,7 @@ mod tests {
         let mut names: Vec<String> = result
             .files
             .iter()
-            .map(|f| f.repository.0.clone())
+            .map(|f| f.repository.as_str().to_owned())
             .collect();
         names.sort_unstable();
         names.dedup();
@@ -206,7 +206,10 @@ mod tests {
         let ListedRepos::Entries(entries) = list.repos else {
             panic!("expected repository entries");
         };
-        let mut names: Vec<String> = entries.into_iter().map(|e| e.repository.name.0).collect();
+        let mut names: Vec<String> = entries
+            .into_iter()
+            .map(|e| String::from(e.repository.name))
+            .collect();
         names.sort_unstable();
         assert_eq!(names, ["beta", "gamma"]);
     }

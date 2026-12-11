@@ -4,7 +4,6 @@
 
 mod catfile;
 mod config;
-mod description;
 mod git_dir;
 mod hosting;
 mod ignore;
@@ -16,7 +15,7 @@ mod tree_path;
 mod walk;
 
 pub use catfile::{CatfileDocumentError, CatfileError, CatfileExitError, CatfileReadError};
-pub use config::{InvalidConfig, InvalidTenantId};
+pub use config::{InvalidConfig, InvalidTenantId, MissingName};
 pub use git_dir::GitDir;
 pub use ignore::IgnoreParseError;
 pub use ignore::glob::GlobError;

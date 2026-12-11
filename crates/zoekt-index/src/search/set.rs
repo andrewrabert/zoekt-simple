@@ -185,12 +185,11 @@ pub(crate) mod tests {
     pub(crate) fn repository(name: &str, id: u32) -> Repository {
         Repository {
             id: zoekt_query::RepoId::from(id),
-            name: RepoName(name.to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("abc".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from(name.to_owned()).unwrap())
         }
     }
 
@@ -257,7 +256,7 @@ pub(crate) mod tests {
         result
             .files
             .iter()
-            .map(|f| (f.repository.0.clone(), f.file_name.to_string()))
+            .map(|f| (f.repository.as_str().to_owned(), f.file_name.to_string()))
             .collect()
     }
 
@@ -269,7 +268,7 @@ pub(crate) mod tests {
                 shard
                     .repos()
                     .next()
-                    .map_or(String::new(), |r| r.name.0.clone())
+                    .map_or(String::new(), |r| r.name.as_str().to_owned())
             })
             .collect()
     }
@@ -301,7 +300,7 @@ pub(crate) mod tests {
             result
                 .repo_urls
                 .keys()
-                .map(|r| r.0.as_str())
+                .map(|r| r.as_str())
                 .collect::<Vec<_>>(),
             ["alpha", "beta"]
         );
@@ -356,7 +355,7 @@ pub(crate) mod tests {
         let set = alpha_and_beta(dir.path());
         let alpha = ShardPath::new(
             &IndexDir::from(dir.path().to_path_buf()),
-            &RepoName("alpha".to_owned()),
+            &RepoName::try_from("alpha".to_owned()).unwrap(),
             crate::shard::path::ShardNumber(0),
         );
         set.replace(HashMap::from([(alpha, ShardChange::Dropped)]));
@@ -454,7 +453,7 @@ pub(crate) mod tests {
         assert_eq!(
             entries
                 .iter()
-                .map(|e| e.repository.name.0.as_str())
+                .map(|e| e.repository.name.as_str())
                 .collect::<Vec<_>>(),
             ["beta"]
         );

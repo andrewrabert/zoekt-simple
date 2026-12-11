@@ -292,6 +292,8 @@ pub enum ReplyError {
     FlushReason(u8),
     #[error("checksum has {0} bytes, expected 8")]
     Checksum(usize),
+    #[error(transparent)]
+    RepoName(#[from] zoekt_index::EmptyRepoName),
 }
 
 impl<'a> From<&'a SearchResult> for SearchResultJson<'a> {
@@ -304,14 +306,14 @@ impl<'a> From<&'a SearchResult> for SearchResultJson<'a> {
                 result
                     .repo_urls
                     .iter()
-                    .map(|(repo, template)| (Cow::from(&repo.0), Cow::from(&template.0)))
+                    .map(|(repo, template)| (Cow::from(repo.as_str()), Cow::from(&template.0)))
                     .collect(),
             ),
             line_fragments: Some(
                 result
                     .line_fragments
                     .iter()
-                    .map(|(repo, template)| (Cow::from(&repo.0), Cow::from(&template.0)))
+                    .map(|(repo, template)| (Cow::from(repo.as_str()), Cow::from(&template.0)))
                     .collect(),
             ),
         }
@@ -355,7 +357,7 @@ impl<'a> From<&'a FileMatch> for FileMatchJson<'a> {
     fn from(file: &'a FileMatch) -> FileMatchJson<'a> {
         let (sub_repository_name, sub_repository_path) = match &file.sub_repository {
             SubRepository::Root => (None, None),
-            SubRepository::Sub { name, path } => (non_empty(&name.0), non_empty(&path.0)),
+            SubRepository::Sub { name, path } => (non_empty(name.as_str()), non_empty(&path.0)),
         };
         let (line_matches, chunk_matches) = match &file.matches {
             Matches::Lines(lines) => (
@@ -374,7 +376,7 @@ impl<'a> From<&'a FileMatch> for FileMatchJson<'a> {
                 Ok(text) => Cow::Borrowed(text),
                 Err(_) => Cow::Owned(file.file_name.to_string()),
             },
-            repository: Cow::Borrowed(&file.repository.0),
+            repository: Cow::Borrowed(file.repository.as_str()),
             sub_repository_name,
             sub_repository_path,
             version: match &file.version {
@@ -559,7 +561,7 @@ impl From<&Repository> for RepositoryJson {
         RepositoryJson {
             tenant_id: repo.tenant_id.0,
             id: u32::from(repo.id),
-            name: repo.name.0.clone(),
+            name: repo.name.as_str().to_owned(),
             url: repo.url.0.clone(),
             metadata: match &repo.metadata {
                 RepoMetadata::Unset => None,
@@ -695,23 +697,23 @@ impl TryFrom<SearchResultJson<'_>> for SearchResult {
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(repo, template)| {
-                    (
-                        RepoName(repo.into_owned()),
+                    Ok((
+                        RepoName::try_from(repo.into_owned())?,
                         zoekt_index::FileUrlTemplate(template.into_owned()),
-                    )
+                    ))
                 })
-                .collect(),
+                .collect::<Result<_, ReplyError>>()?,
             line_fragments: json
                 .line_fragments
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(repo, template)| {
-                    (
-                        RepoName(repo.into_owned()),
+                    Ok((
+                        RepoName::try_from(repo.into_owned())?,
                         LineFragmentTemplate(template.into_owned()),
-                    )
+                    ))
                 })
-                .collect(),
+                .collect::<Result<_, ReplyError>>()?,
         })
     }
 }
@@ -759,7 +761,7 @@ impl TryFrom<FileMatchJson<'_>> for FileMatch {
             .map_err(|_| ReplyError::Checksum(checksum_len))?;
         let sub_repository = match json.sub_repository_name.filter(|name| !name.is_empty()) {
             Some(name) => SubRepository::Sub {
-                name: RepoName(name.into_owned()),
+                name: RepoName::try_from(name.into_owned())?,
                 path: SubRepoPath(
                     json.sub_repository_path
                         .map(Cow::into_owned)
@@ -780,7 +782,7 @@ impl TryFrom<FileMatchJson<'_>> for FileMatch {
         };
         Ok(FileMatch {
             file_name: FileName::from(json.file_name.into_owned().into_bytes()),
-            repository: RepoName(json.repository.into_owned()),
+            repository: RepoName::try_from(json.repository.into_owned())?,
             sub_repository,
             version: match json.version.filter(|version| !version.is_empty()) {
                 Some(version) => FileVersion::Commit(CommitId(version.into_owned())),
@@ -933,7 +935,7 @@ mod tests {
     fn minimal_file() -> FileMatch {
         FileMatch {
             file_name: FileName::from(b"a.go".to_vec()),
-            repository: RepoName("r".to_owned()),
+            repository: RepoName::try_from("r".to_owned()).unwrap(),
             sub_repository: SubRepository::Root,
             version: FileVersion::Unbranched,
             language: String::new(),
@@ -1013,7 +1015,7 @@ mod tests {
     fn full_file() -> FileMatch {
         FileMatch {
             sub_repository: SubRepository::Sub {
-                name: RepoName("sub".to_owned()),
+                name: RepoName::try_from("sub".to_owned()).unwrap(),
                 path: SubRepoPath("vendor/sub".to_owned()),
             },
             version: FileVersion::Commit(CommitId("abc".to_owned())),
@@ -1084,11 +1086,11 @@ mod tests {
     fn repo_urls_and_line_fragments_are_keyed_by_repository() {
         let result = SearchResult {
             repo_urls: BTreeMap::from([(
-                RepoName("r".to_owned()),
+                RepoName::try_from("r".to_owned()).unwrap(),
                 FileUrlTemplate("https://r/{{.Path}}".to_owned()),
             )]),
             line_fragments: BTreeMap::from([(
-                RepoName("r".to_owned()),
+                RepoName::try_from("r".to_owned()).unwrap(),
                 LineFragmentTemplate("#L{{.LineNumber}}".to_owned()),
             )]),
             ..Default::default()
@@ -1231,7 +1233,7 @@ mod tests {
             },
             files: GoVec::from(vec![full_file(), minimal_file()]),
             repo_urls: BTreeMap::from([(
-                RepoName("r".to_owned()),
+                RepoName::try_from("r".to_owned()).unwrap(),
                 FileUrlTemplate("u".to_owned()),
             )]),
             line_fragments: BTreeMap::new(),
@@ -1291,7 +1293,8 @@ mod tests {
     #[test]
     fn file_without_matches_decodes_as_no_line_matches() {
         let json: FileMatchJson<'_> =
-            serde_json::from_str(r#"{"FileName":"f","Checksum":"AAAAAAAAAAA="}"#).unwrap();
+            serde_json::from_str(r#"{"FileName":"f","Repository":"r","Checksum":"AAAAAAAAAAA="}"#)
+                .unwrap();
         let file = FileMatch::try_from(json).unwrap();
         assert_eq!(file.matches, Matches::Lines(Vec::new()));
         assert_eq!(file.sub_repository, SubRepository::Root);
@@ -1302,12 +1305,21 @@ mod tests {
     #[test]
     fn empty_sub_repository_name_and_version_decode_as_absent() {
         let json: FileMatchJson<'_> = serde_json::from_str(
-            r#"{"SubRepositoryName":"","SubRepositoryPath":"p","Version":"","Checksum":"AAAAAAAAAAA="}"#,
+            r#"{"Repository":"r","SubRepositoryName":"","SubRepositoryPath":"p","Version":"","Checksum":"AAAAAAAAAAA="}"#,
         )
         .unwrap();
         let file = FileMatch::try_from(json).unwrap();
         assert_eq!(file.sub_repository, SubRepository::Root);
         assert_eq!(file.version, FileVersion::Unbranched);
+    }
+
+    #[test]
+    fn file_without_a_repository_name_is_rejected() {
+        let json: FileMatchJson<'_> =
+            serde_json::from_str(r#"{"FileName":"f","Checksum":"AAAAAAAAAAA="}"#).unwrap();
+        let err = FileMatch::try_from(json).unwrap_err();
+        assert!(matches!(err, ReplyError::RepoName(_)));
+        assert_eq!(err.to_string(), "repository name is empty");
     }
 
     #[test]
@@ -1317,14 +1329,13 @@ mod tests {
     }
 
     fn repository() -> Repository {
-        let mut sub = Repository::default();
-        sub.name = RepoName("sub".to_owned());
+        let mut sub = Repository::new(RepoName::try_from("sub".to_owned()).unwrap());
         sub.raw_config = BTreeMap::from([("ignored".to_owned(), "x".to_owned())]);
 
-        let mut repo = Repository::default();
+        let mut repo = Repository::new(RepoName::try_from(String::from("repo")).unwrap());
         repo.tenant_id = TenantId(2);
         repo.id = RepoId::from(5);
-        repo.name = RepoName("r".to_owned());
+        repo.name = RepoName::try_from("r".to_owned()).unwrap();
         repo.url = RepoUrl("https://r".to_owned());
         repo.metadata = RepoMetadata::Entries(BTreeMap::from([("k".to_owned(), "v".to_owned())]));
         repo.source = RepoSource("/src/r".to_owned());
@@ -1403,7 +1414,10 @@ mod tests {
 
     #[test]
     fn default_repository_has_empty_maps_and_no_skipped_files() {
-        let value = serde_json::to_value(RepositoryJson::from(&Repository::default())).unwrap();
+        let value = serde_json::to_value(RepositoryJson::from(&Repository::new(
+            RepoName::try_from(String::from("repo")).unwrap(),
+        )))
+        .unwrap();
         assert_eq!(value["SubRepoMap"], json!({}));
         assert_eq!(value["RawConfig"], json!({}));
         assert_eq!(value["Metadata"], json!(null));
@@ -1444,7 +1458,7 @@ mod tests {
     fn repo_list_with_entries_serializes_repos_and_null_map() {
         let list = RepoList {
             repos: ListedRepos::Entries(vec![RepoListEntry {
-                repository: Repository::default(),
+                repository: Repository::new(RepoName::try_from(String::from("repo")).unwrap()),
                 index_metadata: IndexMetadata::default(),
                 stats: RepoStats {
                     repos: 1,

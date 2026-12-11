@@ -205,7 +205,7 @@ mod tests {
     fn file_match(repo: &str, name: &str, matches: zoekt_index::Matches) -> zoekt_index::FileMatch {
         zoekt_index::FileMatch {
             file_name: zoekt_index::FileName::from(name.as_bytes().to_vec()),
-            repository: zoekt_index::RepoName(repo.to_owned()),
+            repository: zoekt_index::RepoName::try_from(repo.to_owned()).unwrap(),
             sub_repository: zoekt_index::SubRepository::Root,
             version: zoekt_index::FileVersion::Unbranched,
             language: String::new(),
@@ -231,8 +231,8 @@ mod tests {
     }
 
     fn repo_entry(name: &str) -> zoekt_index::RepoListEntry {
-        let mut repository = zoekt_index::Repository::default();
-        repository.name = zoekt_index::RepoName(name.to_owned());
+        let repository =
+            zoekt_index::Repository::new(zoekt_index::RepoName::try_from(name.to_owned()).unwrap());
         zoekt_index::RepoListEntry {
             repository,
             index_metadata: Default::default(),

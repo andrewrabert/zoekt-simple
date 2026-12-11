@@ -143,8 +143,7 @@ mod tests {
     }
 
     fn entry(name: &str, content_bytes: u64, template: &str) -> RepoListEntry {
-        let mut repository = Repository::default();
-        repository.name = RepoName(name.to_owned());
+        let mut repository = Repository::new(RepoName::try_from(name.to_owned()).unwrap());
         repository.url = RepoUrl(format!("https://example.com/{name}"));
         repository.commit_url_template = CommitUrlTemplate(template.to_owned());
         repository.branches = GoVec::from(vec![branch("main", "abc123"), branch("dev", "def456")]);
@@ -179,11 +178,7 @@ mod tests {
     }
 
     fn names(input: &RepoListInput) -> Vec<&str> {
-        input
-            .repos
-            .iter()
-            .map(|repo| repo.name.0.as_str())
-            .collect()
+        input.repos.iter().map(|repo| repo.name.as_str()).collect()
     }
 
     #[test]
@@ -238,7 +233,7 @@ mod tests {
     #[test]
     fn row_shows_repository_details() {
         let row = RepoRow::new(&entry("a", 7, "")).unwrap();
-        assert_eq!(row.name, RepoName("a".to_owned()));
+        assert_eq!(row.name, RepoName::try_from("a".to_owned()).unwrap());
         assert_eq!(row.url, RepoUrl("https://example.com/a".to_owned()));
         assert_eq!(row.files, 3);
         assert_eq!(row.size, 7);

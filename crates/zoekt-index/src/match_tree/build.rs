@@ -146,7 +146,7 @@ impl<'s> MatchTreeBuilder<'s> {
             // Repository filters: Go's docMatchTree over the repositories
             // of the shard that are wanted.
             Q::Repo(repo) => Ok(self.repo_tree(|r| {
-                match repo.regex.is_match(r.repository().name.0.as_bytes()) {
+                match repo.regex.is_match(r.repository().name.as_str().as_bytes()) {
                     zoekt_query::MatchOutcome::Matched => RepoSelection::Selected,
                     zoekt_query::MatchOutcome::Unmatched => RepoSelection::Rejected,
                 }
@@ -155,12 +155,14 @@ impl<'s> MatchTreeBuilder<'s> {
                 zoekt_query::Membership::Member => RepoSelection::Selected,
                 zoekt_query::Membership::NonMember => RepoSelection::Rejected,
             })),
-            Q::RepoSet(set) => Ok(
-                self.repo_tree(|r| match set.contains(&r.repository().name.0) {
-                    zoekt_query::Membership::Member => RepoSelection::Selected,
-                    zoekt_query::Membership::NonMember => RepoSelection::Rejected,
-                }),
-            ),
+            Q::RepoSet(set) => {
+                Ok(
+                    self.repo_tree(|r| match set.contains(r.repository().name.as_str()) {
+                        zoekt_query::Membership::Member => RepoSelection::Selected,
+                        zoekt_query::Membership::NonMember => RepoSelection::Rejected,
+                    }),
+                )
+            }
             Q::RawConfig(config) => Ok(self.repo_tree(|r| match r.flags().satisfies(*config) {
                 FlagMatch::Satisfied => RepoSelection::Selected,
                 FlagMatch::Unsatisfied => RepoSelection::Rejected,

@@ -154,7 +154,7 @@ impl FromIterator<NumberedLine> for LineRanges {
 /// Go `f.Repository + ":" + f.FileName`.
 impl From<&zoekt_index::FileMatch> for ResultPath {
     fn from(file: &zoekt_index::FileMatch) -> ResultPath {
-        let mut path = file.repository.0.as_bytes().to_vec();
+        let mut path = file.repository.as_str().as_bytes().to_vec();
         path.push(b':');
         path.extend_from_slice(file.file_name.as_bytes());
         ResultPath(path)
@@ -163,7 +163,7 @@ impl From<&zoekt_index::FileMatch> for ResultPath {
 
 impl From<&zoekt_index::RepoName> for ResultPath {
     fn from(name: &zoekt_index::RepoName) -> ResultPath {
-        ResultPath(name.0.as_bytes().to_vec())
+        ResultPath(name.as_str().as_bytes().to_vec())
     }
 }
 
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn result_path_of_a_repository_is_its_name() {
-        let name = zoekt_index::RepoName("github.com/o/r".to_owned());
+        let name = zoekt_index::RepoName::try_from("github.com/o/r".to_owned()).unwrap();
         assert_eq!(
             ResultPath::from(&name),
             ResultPath(b"github.com/o/r".to_vec())
@@ -293,8 +293,9 @@ mod tests {
     fn repo_detail_keeps_branches_and_times() {
         let commit = chrono::DateTime::parse_from_rfc3339("2024-01-02T03:04:05+01:00").unwrap();
         let indexed = chrono::DateTime::parse_from_rfc3339("2024-02-03T04:05:06Z").unwrap();
-        let mut repository = zoekt_index::Repository::default();
-        repository.name = zoekt_index::RepoName("h/o/r".to_owned());
+        let mut repository = zoekt_index::Repository::new(
+            zoekt_index::RepoName::try_from("h/o/r".to_owned()).unwrap(),
+        );
         repository.branches = vec![zoekt_index::RepositoryBranch {
             name: zoekt_index::BranchName("main".to_owned()),
             version: zoekt_index::CommitId("abc123".to_owned()),
@@ -310,7 +311,10 @@ mod tests {
             stats: Default::default(),
         };
         let detail = RepoDetail::from(&entry);
-        assert_eq!(detail.name, zoekt_index::RepoName("h/o/r".to_owned()));
+        assert_eq!(
+            detail.name,
+            zoekt_index::RepoName::try_from("h/o/r".to_owned()).unwrap()
+        );
         assert_eq!(detail.branches.len(), 1);
         assert_eq!(detail.branches[0].name.0, "main");
         assert_eq!(detail.branches[0].version.0, "abc123");

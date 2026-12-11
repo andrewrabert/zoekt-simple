@@ -120,7 +120,7 @@ impl<'s> ContentProvider<'s> {
     pub(crate) fn corrupt(&self, kind: CorruptIndex) -> ! {
         std::panic::panic_any(CorruptShard::new(
             self.shard.name().to_path_buf(),
-            self.shard.doc_repo_name(self.doc),
+            self.shard.reported_repo(self.doc),
             self.doc,
             kind,
         ))
@@ -148,12 +148,11 @@ mod tests {
     fn shard(documents: &[(&str, &str)]) -> (tempfile::TempDir, Shard) {
         let repository = Repository {
             id: zoekt_query::RepoId::from(7),
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("abc123".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         };
         let mut builder = ShardBuilder::new(
             repository,

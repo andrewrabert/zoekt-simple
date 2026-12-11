@@ -20,7 +20,7 @@
       <tbody>
 	{% for repo in input.repos.iter() -%}
 	<tr>
-	  <td>{% if !repo.url.0.is_empty() %}<a href="{{ Escaper::UrlInAttr.apply(repo.url.0.as_bytes()) }}">{% endif %}{{ Escaper::Html.apply(repo.name.0.as_bytes()) }}{% if !repo.url.0.is_empty() %}</a>{% endif %}</td>
+	  <td>{% if !repo.url.0.is_empty() %}<a href="{{ Escaper::UrlInAttr.apply(repo.url.0.as_bytes()) }}">{% endif %}{{ Escaper::Html.apply(repo.name.as_str().as_bytes()) }}{% if !repo.url.0.is_empty() %}</a>{% endif %}</td>
 	  <td><small>{{ repo.index_time.as_datetime().format("%b %d, %Y %H:%M") }}</small></td>
 	  <td style="vertical-align: middle;">
 	    {%- for branch in repo.branches.iter() -%}

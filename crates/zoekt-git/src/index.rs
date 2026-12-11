@@ -6,15 +6,15 @@ use std::{
 use bstr::BString;
 use gix::ObjectId;
 use zoekt_index::{
-    BranchName, BuildError, BuildOptions, Builder, CommitId, GoUrl, IndexState, Repository,
-    SubRepoPath,
+    BranchName, BuildError, BuildOptions, Builder, CommitId, GoUrl, IndexState, RepoName,
+    RepoSource, RepoUrl, Repository, RepositoryBranch, SubRepoPath,
 };
 
 use crate::{
     catfile::{CatfileDocumentError, CatfileReader, MainRepoBlobs},
-    config::{InvalidConfig, RepoConfig, ZoektConfig},
-    description::RepoDescription,
+    config::{InvalidConfig, MissingName, RepoConfig, ZoektConfig},
     git_dir::GitDir,
+    hosting::{self, WebTemplates},
     repo::{GitRepo, ObjectError, OpenError, ResolveError},
     repo_cache::{RepoCache, RepoCacheDir},
     submodule::BaseUrl,
@@ -51,6 +51,8 @@ pub enum IndexGitError {
     Prepare(#[from] PrepareError),
     #[error("apply repository config")]
     Config(#[source] InvalidConfig),
+    #[error(transparent)]
+    MissingName(MissingName),
     #[error("create index builder")]
     NewBuilder(#[source] BuildError),
     #[error("start git cat-file")]
@@ -95,19 +97,31 @@ impl GitIndexOptions {
     /// the existing shards already match; on any error the build is dropped
     /// and nothing is published.
     pub fn index(&self) -> Result<(), IndexGitError> {
-        let mut description = RepoDescription::new(&self.repo_dir);
         let repo = Rc::new(GitRepo::open(self.repo_dir.as_path()).map_err(IndexGitError::Open)?);
 
-        match ZoektConfig::read(&repo).map_err(IndexGitError::Config)? {
-            RepoConfig::Loaded(config) => description.apply_config(*config),
+        // Without a readable config nothing names the repository.
+        let config = match ZoektConfig::read(&repo).map_err(IndexGitError::Config)? {
+            RepoConfig::Loaded(config) => *config,
             RepoConfig::Unreadable(error) => {
                 tracing::warn!(path = %self.repo_dir, %error, "reading git config failed");
+                return Err(IndexGitError::MissingName(MissingName));
             }
-        }
+        };
+        let mut repository = config
+            .into_repository(RepoSource(self.repo_dir.to_string()))
+            .map_err(IndexGitError::MissingName)?;
 
         for branch in &self.branches {
             match repo.resolve(branch) {
-                Ok(commit) => description.add_branch(branch.clone(), &commit),
+                Ok(commit) => {
+                    repository.branches.push(RepositoryBranch {
+                        name: branch.clone(),
+                        version: CommitId(commit.id.to_string()),
+                    });
+                    if commit.committed > repository.latest_commit_date {
+                        repository.latest_commit_date = commit.committed;
+                    }
+                }
                 Err(ResolveError::NotFound) => {}
                 Err(source) => {
                     return Err(IndexGitError::Commit {
@@ -118,21 +132,22 @@ impl GitIndexOptions {
             }
         }
 
-        if self.build.index_state(description.repository()) == IndexState::Equal {
+        if self.build.index_state(&repository) == IndexState::Equal {
             return Ok(());
         }
 
         // Go parses the description's URL and uses nil when that fails.
-        let url = match description.repository().url.0.parse::<GoUrl>() {
+        let url = match repository.url.0.parse::<GoUrl>() {
             Ok(url) => BaseUrl::Known(Box::new(url)),
             Err(_) => BaseUrl::Unknown,
         };
         let collected = self.collect(&repo, url)?;
-        let sub_repositories = collected.sub_repositories(&description);
+        let sub_repositories = collected
+            .sub_repositories(&repository)
+            .map_err(IndexGitError::MissingName)?;
 
-        let mut builder =
-            Builder::new(&self.build, description.into_repository(), sub_repositories)
-                .map_err(IndexGitError::NewBuilder)?;
+        let mut builder = Builder::new(&self.build, repository, sub_repositories)
+            .map_err(IndexGitError::NewBuilder)?;
 
         let ordered = collected.ordered(MainRepoBlobs::select(&self.repo_dir));
         tracing::info!(
@@ -209,8 +224,8 @@ impl CollectedFiles {
     /// key order wins.
     pub(crate) fn sub_repositories(
         &self,
-        main: &RepoDescription,
-    ) -> BTreeMap<SubRepoPath, Repository> {
+        main: &Repository,
+    ) -> Result<BTreeMap<SubRepoPath, Repository>, MissingName> {
         let mut keys: Vec<(&FileKey, &BlobLocation)> = self.files.iter().collect();
         keys.sort_by_key(|(left, _)| *left);
         let by_path: BTreeMap<&TreePath, &BlobLocation> = keys
@@ -218,33 +233,70 @@ impl CollectedFiles {
             .map(|(key, location)| (&key.sub_repo_path, location))
             .collect();
 
-        let mut descriptions: Vec<(&TreePath, RepoDescription)> = by_path
+        let mut repositories: Vec<(&TreePath, Repository)> = by_path
             .into_iter()
             .map(|(path, location)| {
-                let description = if path.as_bytes().is_empty() {
-                    main.clone()
-                } else {
-                    RepoDescription::submodule(path, &location.source.url)
+                if path.as_bytes().is_empty() {
+                    return Ok((path, main.clone()));
+                }
+                // A sub-repository: the templates of its origin URL when they
+                // can be derived, and its path as name when nothing else
+                // names it.
+                let url = &location.source.url;
+                let mut templates = WebTemplates {
+                    url: RepoUrl(match url {
+                        BaseUrl::Known(url) => url.to_string(),
+                        BaseUrl::Unknown => String::new(),
+                    }),
+                    ..WebTemplates::default()
                 };
-                (path, description)
+                let mut name = None;
+                if let BaseUrl::Known(url) = url
+                    && !templates.url.0.is_empty()
+                {
+                    let (origin_name, origin_templates) = hosting::origin(url);
+                    name = origin_name;
+                    match origin_templates {
+                        Ok(origin_templates) => templates = origin_templates,
+                        Err(error) => tracing::warn!(
+                            path = %path,
+                            url = %templates.url.0,
+                            %error,
+                            "setting templates from origin failed"
+                        ),
+                    }
+                }
+                let name = match name {
+                    Some(name) => name,
+                    None => RepoName::try_from(path.to_string()).map_err(|_| MissingName)?,
+                };
+                let mut repository = Repository::new(name);
+                repository.url = templates.url;
+                repository.commit_url_template = templates.commit;
+                repository.file_url_template = templates.file;
+                repository.line_fragment_template = templates.line;
+                Ok((path, repository))
             })
-            .collect();
+            .collect::<Result<_, MissingName>>()?;
 
-        for branch in &main.repository().branches {
-            for (path, description) in &mut descriptions {
+        for branch in &main.branches {
+            for (path, repository) in &mut repositories {
                 let version = self
                     .versions
                     .get(&branch.name)
                     .and_then(|versions| versions.get(*path))
                     .map_or_else(|| ZERO_VERSION.to_owned(), ObjectId::to_string);
-                description.add_branch_version(branch.name.clone(), CommitId(version));
+                repository.branches.push(RepositoryBranch {
+                    name: branch.name.clone(),
+                    version: CommitId(version),
+                });
             }
         }
 
-        descriptions
+        Ok(repositories
             .into_iter()
-            .map(|(path, description)| (SubRepoPath::from(path), description.into_repository()))
-            .collect()
+            .map(|(path, repository)| (SubRepoPath::from(path), repository))
+            .collect())
     }
 
     /// The files sorted by full path, then key; with `MainRepoBlobs::CatFile`
@@ -420,22 +472,40 @@ mod tests {
         let repo_dir = tempfile::tempdir().expect("tempdir");
         let cache_dir = tempfile::tempdir().expect("tempdir");
         let (main, dev, lib_commit) = superproject(repo_dir.path(), cache_dir.path());
+        let config_path = repo_dir.path().join("config");
+        let mut config = std::fs::read_to_string(&config_path).expect("read config");
+        config.push_str("[zoekt]\n\tname = example.com/super\n");
+        std::fs::write(&config_path, config).expect("write config");
         let options = options(repo_dir.path(), cache_dir.path(), &["main", "dev"]);
         let repo = Rc::new(GitRepo::open(repo_dir.path()).expect("open repository"));
         let collected = options
             .collect(&repo, base_url("https://example.com/super"))
             .expect("collect files");
-        let mut description = RepoDescription::new(&options.repo_dir);
-        description.add_branch(branch("main"), &repo.commit(main).expect("commit"));
-        description.add_branch(branch("dev"), &repo.commit(dev).expect("commit"));
+        let mut main_repository = match ZoektConfig::read(&repo).expect("the config is valid") {
+            RepoConfig::Loaded(config) => config
+                .into_repository(RepoSource(options.repo_dir.to_string()))
+                .expect("named"),
+            RepoConfig::Unreadable(error) => panic!("config unreadable: {error}"),
+        };
+        for (name, id) in [("main", main), ("dev", dev)] {
+            main_repository.branches.push(RepositoryBranch {
+                name: branch(name),
+                version: CommitId(id.to_string()),
+            });
+        }
 
-        let sub_repositories = collected.sub_repositories(&description);
+        let sub_repositories = collected
+            .sub_repositories(&main_repository)
+            .expect("every sub-repository is named");
         assert_eq!(
             sub_repositories.keys().cloned().collect::<Vec<_>>(),
             vec![SubRepoPath(String::new()), SubRepoPath("lib".to_owned())]
         );
         let lib = &sub_repositories[&SubRepoPath("lib".to_owned())];
-        assert_eq!(lib.name, RepoName("example.com/lib".to_owned()));
+        assert_eq!(
+            lib.name,
+            RepoName::try_from("example.com/lib".to_owned()).unwrap()
+        );
         assert_eq!(lib.url.0, "https://example.com/lib.git");
         assert_eq!(
             lib.branches.iter().cloned().collect::<Vec<_>>(),
@@ -451,7 +521,7 @@ mod tests {
             ]
         );
         let top = &sub_repositories[&SubRepoPath(String::new())];
-        assert_eq!(top.source, description.repository().source);
+        assert_eq!(top.source, main_repository.source);
     }
 
     #[test]

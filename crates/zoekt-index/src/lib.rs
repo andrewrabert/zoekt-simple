@@ -68,7 +68,7 @@ pub use crate::repo_list::{
     ListedRepos, ListedReposMap, MinimalRepoListEntry, RepoList, RepoListEntry, RepoStats, ReposMap,
 };
 pub use crate::repository::{
-    BranchName, CommitId, CommitUrlTemplate, FileUrlTemplate, IndexOptionsHash,
+    BranchName, CommitId, CommitUrlTemplate, EmptyRepoName, FileUrlTemplate, IndexOptionsHash,
     LineFragmentTemplate, ParseRepoIdError, Rank, RepoMetadata, RepoName, RepoSource, RepoUrl,
     Repository, RepositoryBranch, SkippedFileCount, SkippedFiles, SubRepoPath, SymbolIndex,
     TenantId, Tombstone,

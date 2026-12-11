@@ -134,12 +134,11 @@ mod tests {
     fn repository() -> Repository {
         Repository {
             id: zoekt_query::RepoId::from(7),
-            name: RepoName("repo".to_owned()),
             branches: GoVec(vec![RepositoryBranch {
                 name: BranchName("main".to_owned()),
                 version: CommitId("abc123".to_owned()),
             }]),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from("repo".to_owned()).unwrap())
         }
     }
 
@@ -179,7 +178,7 @@ mod tests {
         match &list.repos {
             ListedRepos::Entries(entries) => entries
                 .iter()
-                .map(|entry| entry.repository.name.0.clone())
+                .map(|entry| entry.repository.name.as_str().to_owned())
                 .collect(),
             ListedRepos::Unset => panic!("repos is unset"),
         }

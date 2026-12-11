@@ -18,8 +18,6 @@ use crate::shard::shard_builder::ShardBuildError;
 /// one shard build is reported again by every later call.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum BuildError {
-    #[error("repository name is required")]
-    MissingName,
     #[error(transparent)]
     Ctags(Arc<CtagsBinaryError>),
     #[error(transparent)]
@@ -41,10 +39,6 @@ mod tests {
 
     #[test]
     fn displays_build_errors() {
-        assert_eq!(
-            BuildError::MissingName.to_string(),
-            "repository name is required"
-        );
         assert_eq!(
             BuildError::OldShardPaths {
                 shard: ShardPath::from(std::path::PathBuf::from("/idx/r_v16.00000.zoekt")),

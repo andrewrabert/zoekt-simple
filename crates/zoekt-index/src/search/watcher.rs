@@ -299,7 +299,12 @@ mod tests {
         loaded(&scanner.shards)
             .shards
             .iter()
-            .flat_map(|shard| shard.repos().map(|r| r.name.0.clone()).collect::<Vec<_>>())
+            .flat_map(|shard| {
+                shard
+                    .repos()
+                    .map(|r| r.name.as_str().to_owned())
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 

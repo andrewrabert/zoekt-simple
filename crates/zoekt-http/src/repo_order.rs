@@ -35,7 +35,7 @@ impl RepoOrder {
     /// Sorts with Go's unstable sort.Slice, then reverses for the rev orders.
     pub(crate) fn sort(self, repos: &mut [RepoListEntry]) {
         let compare: fn(&RepoListEntry, &RepoListEntry) -> Ordering = match self.key {
-            SortKey::Name => |a, b| a.repository.name.0.cmp(&b.repository.name.0),
+            SortKey::Name => |a, b| a.repository.name.cmp(&b.repository.name),
             SortKey::Size => |a, b| a.stats.content_bytes.cmp(&b.stats.content_bytes),
             SortKey::Ram => |a, b| a.stats.index_bytes.cmp(&b.stats.index_bytes),
             SortKey::Time => |a, b| {
@@ -81,8 +81,7 @@ mod tests {
     use zoekt_index::{IndexMetadata, RepoName, RepoStats, Repository, Timestamp};
 
     fn entry(name: &str, content_bytes: u64, index_bytes: u64, unix_seconds: i64) -> RepoListEntry {
-        let mut repository = Repository::default();
-        repository.name = RepoName(name.to_owned());
+        let repository = Repository::new(RepoName::try_from(name.to_owned()).unwrap());
         RepoListEntry {
             repository,
             index_metadata: IndexMetadata {
@@ -110,7 +109,7 @@ mod tests {
         order.parse::<RepoOrder>().unwrap().sort(&mut repos);
         repos
             .into_iter()
-            .map(|repo| repo.repository.name.0)
+            .map(|repo| String::from(repo.repository.name))
             .collect()
     }
 

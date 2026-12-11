@@ -1,8 +1,9 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use bstr::ByteSlice;
-use zoekt_index::{GoUrl, GoUrlError, Rank, RepoName, RepoUrl, Repository, TenantId};
+use zoekt_index::{GoUrl, GoUrlError, Rank, RepoName, RepoSource, RepoUrl, Repository, TenantId};
 
+use crate::hosting::{self, TemplateError, WebTemplates, WebUrlType};
 use crate::repo::GitRepo;
 
 /// The parts of a repository's local git config that describe it to zoekt:
@@ -10,13 +11,20 @@ use crate::repo::GitRepo;
 #[derive(Debug, Clone)]
 pub(crate) struct ZoektConfig {
     pub(crate) web_url: WebUrlSetting,
-    pub(crate) name: ConfiguredName,
+    /// zoekt.name; None when the key is missing or empty.
+    pub(crate) name: Option<RepoName>,
     pub(crate) origin: Origin,
     pub(crate) repo_id: zoekt_query::RepoId,
     pub(crate) tenant_id: TenantId,
     pub(crate) traction: Traction,
     pub(crate) raw: BTreeMap<String, String>,
 }
+
+/// A repository with no zoekt.name, no origin remote and no URL to take a
+/// name from.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("repository name is required")]
+pub struct MissingName;
 
 /// The config file, or why it could not be read; an unreadable config is
 /// logged and indexing goes on without it.
@@ -33,12 +41,6 @@ pub(crate) enum WebUrlSetting {
     Plain(RepoUrl),
     Typed { url: Box<GoUrl>, kind: String },
     InvalidTyped(GoUrlError),
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum ConfiguredName {
-    Named(RepoName),
-    Unnamed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +88,91 @@ const TRACTION_KEYS: [&str; 4] = [
 ];
 
 impl ZoektConfig {
+    /// The repository this config describes, read from the repository at
+    /// `source`.
+    ///
+    /// zoekt.web-url and zoekt.web-url-type set the URL and the link
+    /// templates. zoekt.name sets the name. When zoekt.name is missing, the
+    /// origin remote sets the name and the templates. When both are missing,
+    /// the name comes from the URL. An invalid web-url leaves the repository
+    /// unnamed by zoekt.name and the origin remote. Problems with the URL and
+    /// templates are logged.
+    pub(crate) fn into_repository(self, source: RepoSource) -> Result<Repository, MissingName> {
+        let mut templates = WebTemplates::default();
+        let mut name = None;
+        let applied = 'apply: {
+            match &self.web_url {
+                WebUrlSetting::Typed { url, kind } => match kind.parse::<WebUrlType>() {
+                    Ok(kind) => templates = kind.templates(url),
+                    Err(error) => {
+                        let url = if url.scheme() == "ssh+git" {
+                            (**url)
+                                .clone()
+                                .with_scheme("https".to_owned())
+                                .without_user()
+                        } else {
+                            (**url).clone()
+                        };
+                        templates.url = RepoUrl(url.to_string());
+                        break 'apply Err(TemplateError::from(error));
+                    }
+                },
+                WebUrlSetting::InvalidTyped(error) => {
+                    break 'apply Err(TemplateError::WebUrl(error.clone()));
+                }
+                WebUrlSetting::Plain(url) => templates.url = url.clone(),
+                WebUrlSetting::Unset => {}
+            }
+            match (self.name, &self.origin) {
+                (Some(configured), _) => {
+                    name = Some(configured);
+                    Ok(())
+                }
+                (None, Origin::Missing) => Ok(()),
+                (None, Origin::Remote(remote)) => match remote.to_url() {
+                    Ok(url) => {
+                        let (origin_name, origin_templates) = hosting::origin(&url);
+                        name = origin_name;
+                        origin_templates.map(|origin_templates| templates = origin_templates)
+                    }
+                    Err(error) => Err(TemplateError::OriginUrl(error)),
+                },
+            }
+        };
+        if let Err(error) = applied {
+            tracing::warn!(
+                repo = name.as_ref().map_or("", RepoName::as_str),
+                %error,
+                "setting repository name and URL templates from git config failed"
+            );
+        }
+        let rank = self.traction.rank(name.as_ref());
+
+        let name = match name {
+            Some(name) => name,
+            None => templates
+                .url
+                .0
+                .parse::<GoUrl>()
+                .ok()
+                .and_then(|url| RepoName::try_from(&url).ok())
+                .ok_or(MissingName)?,
+        };
+        let mut repository = Repository::new(name);
+        repository.id = self.repo_id;
+        repository.tenant_id = self.tenant_id;
+        repository.source = source;
+        repository.url = templates.url;
+        repository.commit_url_template = templates.commit;
+        repository.file_url_template = templates.file;
+        repository.line_fragment_template = templates.line;
+        repository.raw_config = self.raw;
+        if let TractionRank::Ranked(rank) = rank {
+            repository.rank = rank;
+        }
+        Ok(repository)
+    }
+
     /// Reads $GIT_DIR/config the way go-git's `Repository.Config` does: only
     /// that file, no includes, a missing file reads as empty. All `[zoekt]`
     /// sections are merged; keys match case-insensitively with the last value
@@ -189,10 +276,7 @@ impl ZoektConfig {
             },
         };
 
-        let name = match get("name").as_str() {
-            "" => ConfiguredName::Unnamed,
-            name => ConfiguredName::Named(RepoName(name.to_owned())),
-        };
+        let name = RepoName::try_from(get("name")).ok();
 
         let traction = Traction(
             TRACTION_KEYS
@@ -254,8 +338,9 @@ impl RemoteUrl {
 impl Traction {
     /// The repository rank from its traction. Everything on googlesource.com
     /// counts as 1000 stars when it has none.
-    pub(crate) fn rank(self, name: &RepoName) -> TractionRank {
-        let traction = if name.0.contains("googlesource.com/") && self.0 == 0 {
+    pub(crate) fn rank(self, name: Option<&RepoName>) -> TractionRank {
+        let on_googlesource = name.is_some_and(|name| name.as_str().contains("googlesource.com/"));
+        let traction = if on_googlesource && self.0 == 0 {
             1000
         } else {
             self.0
@@ -271,6 +356,7 @@ impl Traction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zoekt_index::{CommitUrlTemplate, FileUrlTemplate, LineFragmentTemplate};
 
     /// Reads `text` as the config file of a fresh bare repository.
     fn read(text: &str) -> Result<RepoConfig, InvalidConfig> {
@@ -298,7 +384,7 @@ mod tests {
             panic!("a missing config is loaded as empty");
         };
         assert!(matches!(config.web_url, WebUrlSetting::Unset));
-        assert!(matches!(config.name, ConfiguredName::Unnamed));
+        assert!(config.name.is_none());
         assert_eq!(config.origin, Origin::Missing);
         assert_eq!(config.repo_id, zoekt_query::RepoId::default());
         assert_eq!(config.tenant_id, TenantId::default());
@@ -310,16 +396,14 @@ mod tests {
     fn config_without_zoekt_section_has_defaults() {
         let config = loaded("[core]\n\tbare = true\n");
         assert!(matches!(config.web_url, WebUrlSetting::Unset));
-        assert!(matches!(config.name, ConfiguredName::Unnamed));
+        assert!(config.name.is_none());
         assert!(config.raw.is_empty());
     }
 
     #[test]
     fn reads_name_and_plain_web_url() {
         let config = loaded("[zoekt]\n\tname = my/repo\n\tweb-url = https://example.com/r\n");
-        assert!(
-            matches!(config.name, ConfiguredName::Named(RepoName(ref name)) if name == "my/repo")
-        );
+        assert!(matches!(config.name, Some(ref name) if name.as_str() == "my/repo"));
         assert!(matches!(
             config.web_url,
             WebUrlSetting::Plain(RepoUrl(ref url)) if url == "https://example.com/r"
@@ -360,15 +444,13 @@ mod tests {
     #[test]
     fn zoekt_sections_merge_with_case_insensitive_keys_and_last_value_winning() {
         let config = loaded("[zoekt]\n\tName = first\n[ZOEKT]\n\tname = second\n");
-        assert!(
-            matches!(config.name, ConfiguredName::Named(RepoName(ref name)) if name == "second")
-        );
+        assert!(matches!(config.name, Some(ref name) if name.as_str() == "second"));
     }
 
     #[test]
     fn zoekt_subsections_are_ignored() {
         let config = loaded("[zoekt \"x\"]\n\tname = sub\n");
-        assert!(matches!(config.name, ConfiguredName::Unnamed));
+        assert!(config.name.is_none());
     }
 
     #[test]
@@ -545,27 +627,232 @@ mod tests {
     #[test]
     fn no_traction_is_unranked() {
         assert_eq!(
-            Traction(0).rank(&RepoName("github.com/a/b".to_owned())),
+            Traction(0).rank(Some(
+                &RepoName::try_from("github.com/a/b".to_owned()).unwrap()
+            )),
             TractionRank::Unranked
         );
         assert_eq!(
-            Traction(-5).rank(&RepoName("github.com/a/b".to_owned())),
+            Traction(-5).rank(Some(
+                &RepoName::try_from("github.com/a/b".to_owned()).unwrap()
+            )),
             TractionRank::Unranked
         );
     }
 
     #[test]
     fn traction_rank_grows_with_traction() {
-        let name = RepoName("github.com/a/b".to_owned());
-        assert_eq!(Traction(1).rank(&name), TractionRank::Ranked(Rank(0)));
-        assert_eq!(Traction(100).rank(&name), TractionRank::Ranked(Rank(6444)));
-        assert_eq!(Traction(1000).rank(&name), TractionRank::Ranked(Rank(7108)));
+        let name = RepoName::try_from("github.com/a/b".to_owned()).unwrap();
+        assert_eq!(Traction(1).rank(Some(&name)), TractionRank::Ranked(Rank(0)));
+        assert_eq!(
+            Traction(100).rank(Some(&name)),
+            TractionRank::Ranked(Rank(6444))
+        );
+        assert_eq!(
+            Traction(1000).rank(Some(&name)),
+            TractionRank::Ranked(Rank(7108))
+        );
+    }
+
+    #[test]
+    fn an_unnamed_repository_ranks_by_its_traction_alone() {
+        assert_eq!(Traction(0).rank(None), TractionRank::Unranked);
+        assert_eq!(Traction(100).rank(None), TractionRank::Ranked(Rank(6444)));
     }
 
     #[test]
     fn googlesource_without_traction_counts_as_a_thousand_stars() {
-        let name = RepoName("chromium.googlesource.com/chromium/src".to_owned());
-        assert_eq!(Traction(0).rank(&name), TractionRank::Ranked(Rank(7108)));
-        assert_eq!(Traction(100).rank(&name), TractionRank::Ranked(Rank(6444)));
+        let name = RepoName::try_from("chromium.googlesource.com/chromium/src".to_owned()).unwrap();
+        assert_eq!(
+            Traction(0).rank(Some(&name)),
+            TractionRank::Ranked(Rank(7108))
+        );
+        assert_eq!(
+            Traction(100).rank(Some(&name)),
+            TractionRank::Ranked(Rank(6444))
+        );
+    }
+
+    fn configured(text: &str) -> Repository {
+        loaded(text)
+            .into_repository(RepoSource("/r.git".to_owned()))
+            .expect("the repository is named")
+    }
+
+    fn named(name: &str) -> RepoName {
+        RepoName::try_from(name.to_owned()).expect("a repository name")
+    }
+
+    #[test]
+    fn the_repository_records_its_source_directory() {
+        assert_eq!(
+            configured("[zoekt]\n\tname = n\n").source,
+            RepoSource("/r.git".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_config_that_names_nothing_has_no_repository() {
+        for text in [
+            "",
+            "[zoekt]\n\trepoid = 5\n[remote \"origin\"]\n\turl = ://bad\n",
+            "[zoekt]\n\tname = mine\n\tweb-url = ://x\n\tweb-url-type = github\n",
+            "[zoekt]\n\tweb-url = http://[::1\n",
+        ] {
+            assert!(
+                matches!(
+                    loaded(text).into_repository(RepoSource::default()),
+                    Err(MissingName)
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn config_sets_name_id_tenant_and_raw_options() {
+        let repository = configured("[zoekt]\n\tname = acme/repo\n\trepoid = 9\n\ttenantid = 3\n");
+        assert_eq!(repository.name, named("acme/repo"));
+        assert_eq!(repository.id, zoekt_query::RepoId::from(9));
+        assert_eq!(repository.tenant_id, TenantId(3));
+        assert_eq!(
+            repository.raw_config.get("name").map(String::as_str),
+            Some("acme/repo")
+        );
+        assert_eq!(
+            repository.raw_config.get("repoid").map(String::as_str),
+            Some("9")
+        );
+        assert_eq!(repository.url, RepoUrl::default());
+    }
+
+    #[test]
+    fn github_origin_names_the_repository_and_sets_templates_without_dot_git() {
+        let repository = configured("[remote \"origin\"]\n\turl = git@github.com:org/repo.git\n");
+        assert_eq!(repository.name, named("github.com/org/repo"));
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://github.com/org/repo".to_owned())
+        );
+        assert_eq!(
+            repository.commit_url_template,
+            CommitUrlTemplate(
+                "{{URLJoinPath \"https://github.com/org/repo\" \"commit\" .Version}}".to_owned()
+            )
+        );
+        assert_eq!(
+            repository.line_fragment_template,
+            LineFragmentTemplate("#L{{.LineNumber}}".to_owned())
+        );
+    }
+
+    #[test]
+    fn googlesource_origin_keeps_dot_git_in_templates_and_ranks_by_default() {
+        let repository = configured(
+            "[remote \"origin\"]\n\turl = https://chromium.googlesource.com/chromium/src.git\n",
+        );
+        assert_eq!(
+            repository.name,
+            named("chromium.googlesource.com/chromium/src")
+        );
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://chromium.googlesource.com/chromium/src.git".to_owned())
+        );
+        assert_eq!(
+            repository.file_url_template,
+            FileUrlTemplate(
+                "{{URLJoinPath \"https://chromium.googlesource.com/chromium/src.git\" \"+\" .Version .Path}}"
+                    .to_owned()
+            )
+        );
+        assert_eq!(repository.rank, Rank(7108));
+    }
+
+    #[test]
+    fn unknown_origin_host_names_the_repository_without_templates() {
+        let repository =
+            configured("[remote \"origin\"]\n\turl = https://example.com/team/r.git\n");
+        assert_eq!(repository.name, named("example.com/team/r"));
+        assert_eq!(repository.url, RepoUrl::default());
+        assert_eq!(repository.commit_url_template, CommitUrlTemplate::default());
+    }
+
+    #[test]
+    fn configured_name_takes_precedence_over_origin() {
+        let repository = configured(
+            "[zoekt]\n\tname = mine\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+        );
+        assert_eq!(repository.name, named("mine"));
+        assert_eq!(repository.url, RepoUrl::default());
+        assert_eq!(repository.commit_url_template, CommitUrlTemplate::default());
+    }
+
+    #[test]
+    fn typed_web_url_sets_templates_and_name_still_applies() {
+        let repository = configured(
+            "[zoekt]\n\tname = mine\n\tweb-url = https://git.example.com/r\n\tweb-url-type = gitea\n",
+        );
+        assert_eq!(repository.name, named("mine"));
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://git.example.com/r".to_owned())
+        );
+        assert_eq!(
+            repository.file_url_template,
+            FileUrlTemplate(
+                "{{URLJoinPath \"https://git.example.com/r\" \"src/commit\" .Version .Path}}?display=source"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn unknown_web_url_type_sets_only_the_https_url_and_skips_the_name() {
+        let repository = configured(
+            "[zoekt]\n\tname = mine\n\tweb-url = ssh+git://git@host.example/r\n\tweb-url-type = bogus\n",
+        );
+        assert_eq!(repository.url, RepoUrl("https://host.example/r".to_owned()));
+        // The skipped zoekt.name leaves the URL to name the repository.
+        assert_eq!(repository.name, named("host.example/r"));
+        assert_eq!(repository.commit_url_template, CommitUrlTemplate::default());
+    }
+
+    #[test]
+    fn plain_web_url_names_a_repository_with_no_name_or_origin() {
+        let repository = configured("[zoekt]\n\tweb-url = https://mirror.example/team/r\n");
+        assert_eq!(repository.name, named("mirror.example/team/r"));
+    }
+
+    #[test]
+    fn plain_web_url_is_replaced_by_origin_templates_without_a_name() {
+        let repository = configured(
+            "[zoekt]\n\tweb-url = https://mirror.example/r\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+        );
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://github.com/org/repo".to_owned())
+        );
+    }
+
+    #[test]
+    fn plain_web_url_is_kept_with_a_name() {
+        let repository = configured("[zoekt]\n\tname = n\n\tweb-url = https://mirror.example/r\n");
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://mirror.example/r".to_owned())
+        );
+        assert_eq!(repository.commit_url_template, CommitUrlTemplate::default());
+    }
+
+    #[test]
+    fn github_counters_rank_the_repository() {
+        let repository = configured("[zoekt]\n\tname = n\n\tgithub-stars = 100\n");
+        assert_eq!(repository.rank, Rank(6444));
+    }
+
+    #[test]
+    fn no_traction_leaves_the_rank_unset() {
+        assert_eq!(configured("[zoekt]\n\tname = n\n").rank, Rank::default());
     }
 }

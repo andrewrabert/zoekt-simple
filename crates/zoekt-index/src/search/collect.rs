@@ -121,9 +121,6 @@ impl SearchResult {
                 let SubRepository::Sub { name, .. } = &file.sub_repository else {
                     continue;
                 };
-                if name.0.is_empty() {
-                    continue;
-                }
                 if !repo_urls.contains_key(name)
                     && let Some(url) = self.repo_urls.get(name)
                 {
@@ -164,7 +161,7 @@ mod tests {
     fn file(repo: &str, name: &str, score: f64) -> FileMatch {
         FileMatch {
             file_name: FileName::from(name.as_bytes().to_vec()),
-            repository: RepoName(repo.to_owned()),
+            repository: RepoName::try_from(repo.to_owned()).unwrap(),
             sub_repository: SubRepository::Root,
             version: FileVersion::Unbranched,
             language: String::new(),
@@ -213,7 +210,7 @@ mod tests {
                 shards_skipped: 2,
                 ..Stats::default()
             },
-            repo_urls: BTreeMap::from([(RepoName("r".to_owned()), url("u"))]),
+            repo_urls: BTreeMap::from([(RepoName::try_from("r".to_owned()).unwrap(), url("u"))]),
             ..SearchResult::default()
         });
         let result = collected(collector);
@@ -278,7 +275,7 @@ mod tests {
         let mut collector = Collector::new(&opts);
         let result = SearchResult {
             files: GoVec(vec![file("r", "a.go", 1.0), file("r", "b.go", 2.0)]),
-            repo_urls: BTreeMap::from([(RepoName("r".to_owned()), url("u"))]),
+            repo_urls: BTreeMap::from([(RepoName::try_from("r".to_owned()).unwrap(), url("u"))]),
             ..SearchResult::default()
         };
         result.send_by_repository(&mut collector);
@@ -286,7 +283,7 @@ mod tests {
         assert_eq!(names(&result), ["b.go", "a.go"]);
         assert_eq!(
             result.repo_urls,
-            BTreeMap::from([(RepoName("r".to_owned()), url("u"))])
+            BTreeMap::from([(RepoName::try_from("r".to_owned()).unwrap(), url("u"))])
         );
     }
 
@@ -296,7 +293,7 @@ mod tests {
         let mut collector = Collector::new(&opts);
         let mut sub_file = file("a", "sub/x.go", 1.0);
         sub_file.sub_repository = SubRepository::Sub {
-            name: RepoName("a/sub".to_owned()),
+            name: RepoName::try_from("a/sub".to_owned()).unwrap(),
             path: SubRepoPath("sub".to_owned()),
         };
         let result = SearchResult {
@@ -310,12 +307,12 @@ mod tests {
                 file("b", "b.go", 2.0),
             ]),
             repo_urls: BTreeMap::from([
-                (RepoName("a".to_owned()), url("ua")),
-                (RepoName("a/sub".to_owned()), url("usub")),
-                (RepoName("unused".to_owned()), url("ux")),
+                (RepoName::try_from("a".to_owned()).unwrap(), url("ua")),
+                (RepoName::try_from("a/sub".to_owned()).unwrap(), url("usub")),
+                (RepoName::try_from("unused".to_owned()).unwrap(), url("ux")),
             ]),
             line_fragments: BTreeMap::from([(
-                RepoName("a".to_owned()),
+                RepoName::try_from("a".to_owned()).unwrap(),
                 LineFragmentTemplate("#L{{.LineNumber}}".to_owned()),
             )]),
         };
@@ -324,19 +321,22 @@ mod tests {
         assert_eq!(
             result.repo_urls,
             BTreeMap::from([
-                (RepoName("a".to_owned()), url("ua")),
-                (RepoName("a/sub".to_owned()), url("usub")),
-                (RepoName("b".to_owned()), url("")),
+                (RepoName::try_from("a".to_owned()).unwrap(), url("ua")),
+                (RepoName::try_from("a/sub".to_owned()).unwrap(), url("usub")),
+                (RepoName::try_from("b".to_owned()).unwrap(), url("")),
             ])
         );
         assert_eq!(
             result.line_fragments,
             BTreeMap::from([
                 (
-                    RepoName("a".to_owned()),
+                    RepoName::try_from("a".to_owned()).unwrap(),
                     LineFragmentTemplate("#L{{.LineNumber}}".to_owned())
                 ),
-                (RepoName("b".to_owned()), LineFragmentTemplate::default()),
+                (
+                    RepoName::try_from("b".to_owned()).unwrap(),
+                    LineFragmentTemplate::default()
+                ),
             ])
         );
         assert_eq!(result.stats.match_count, 3, "stats are counted once");
@@ -355,8 +355,8 @@ mod tests {
         let result = SearchResult {
             files: GoVec(vec![file("a", "x.go", 1.0), other, file("a", "y.go", 3.0)]),
             repo_urls: BTreeMap::from([
-                (RepoName("a".to_owned()), url("ua")),
-                (RepoName("b".to_owned()), url("ub")),
+                (RepoName::try_from("a".to_owned()).unwrap(), url("ua")),
+                (RepoName::try_from("b".to_owned()).unwrap(), url("ub")),
             ]),
             ..SearchResult::default()
         };

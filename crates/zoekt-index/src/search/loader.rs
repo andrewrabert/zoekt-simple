@@ -119,7 +119,10 @@ mod tests {
         let crate::ListedRepos::Entries(entries) = list.repos else {
             panic!("expected repository entries");
         };
-        entries.into_iter().map(|e| e.repository.name.0).collect()
+        entries
+            .into_iter()
+            .map(|e| String::from(e.repository.name))
+            .collect()
     }
 
     #[test]

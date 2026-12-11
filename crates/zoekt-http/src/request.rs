@@ -58,7 +58,7 @@ pub(crate) struct FileSearchRequest {
 #[derive(Debug)]
 pub(crate) struct PrintRequest {
     pub(crate) file: FileName,
-    pub(crate) repo: RepoName,
+    pub(crate) repo: PrintRepo,
     pub(crate) query_text: QueryText,
     pub(crate) num: MaxResults,
     pub(crate) branch: BranchFilter,
@@ -70,6 +70,14 @@ pub(crate) struct PrintRequest {
 pub(crate) enum RepoLimit {
     All,
     First(MaxResults),
+}
+
+/// The print page's `r` parameter. Without one the page finds no file,
+/// because no repository has an empty name.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PrintRepo {
+    Named(RepoName),
+    Missing,
 }
 
 /// The print page's `b` parameter.
@@ -103,7 +111,11 @@ impl PrintRequest {
             &format!("^{}$", GoRegex::quote_meta(&file)),
             Flags::default(),
         )?;
-        let repo_re: GoRegex = format!("^{}$", GoRegex::quote_meta(&self.repo.0)).parse()?;
+        let repo = match &self.repo {
+            PrintRepo::Named(name) => name.as_str(),
+            PrintRepo::Missing => "",
+        };
+        let repo_re: GoRegex = format!("^{}$", GoRegex::quote_meta(repo)).parse()?;
         let mut children = vec![
             Q::Regexp(RegexpQuery {
                 regexp: file_re,
@@ -211,7 +223,8 @@ impl From<&QueryValues> for PrintRequest {
         };
         PrintRequest {
             file: FileName::from(values.get("f").as_bytes().to_vec()),
-            repo: RepoName(values.get("r").to_owned()),
+            repo: RepoName::try_from(values.get("r").to_owned())
+                .map_or(PrintRepo::Missing, PrintRepo::Named),
             query_text: QueryText::from(values.get("q")),
             num: MaxResults::from(values.get("num")),
             branch,
@@ -404,7 +417,10 @@ mod tests {
             "f=dir%2Fa.go&r=github.com%2Fx&q=needle&num=9&b=main&format=raw",
         ));
         assert_eq!(request.file.as_bytes(), b"dir/a.go");
-        assert_eq!(request.repo, RepoName("github.com/x".to_owned()));
+        assert_eq!(
+            request.repo,
+            PrintRepo::Named(RepoName::try_from("github.com/x".to_owned()).unwrap())
+        );
         assert_eq!(request.query_text, QueryText::from("needle"));
         assert_eq!(request.num, MaxResults(9));
         assert!(

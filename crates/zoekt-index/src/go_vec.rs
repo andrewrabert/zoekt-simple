@@ -18,6 +18,23 @@ impl<'a, T> IntoIterator for &'a GoVec<T> {
     }
 }
 
+impl<T: serde::Serialize> serde::Serialize for GoVec<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.is_empty() {
+            serializer.serialize_none()
+        } else {
+            serializer.collect_seq(&self.0)
+        }
+    }
+}
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for GoVec<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<GoVec<T>, D::Error> {
+        let elements = <Option<Vec<T>> as serde::Deserialize>::deserialize(deserializer)?;
+        Ok(GoVec(elements.unwrap_or_default()))
+    }
+}
+
 impl<T> Default for GoVec<T> {
     fn default() -> GoVec<T> {
         GoVec(Vec::new())

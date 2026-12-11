@@ -4,89 +4,180 @@ use crate::document::SkipReason;
 use crate::go_url::GoUrl;
 use crate::go_vec::GoVec;
 use crate::shard::branches::BranchMask;
+use crate::shard::metadata::FileTombstones;
 use crate::time::Timestamp;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
 pub struct TenantId(pub i64);
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct RepoName(pub String);
+/// A repository's name; never empty.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
+pub struct RepoName(String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("repository name is empty")]
+pub struct EmptyRepoName;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct RepoUrl(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct RepoSource(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(transparent)]
 pub struct SubRepoPath(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(transparent)]
 pub struct BranchName(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct CommitId(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct CommitUrlTemplate(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct FileUrlTemplate(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct LineFragmentTemplate(pub String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct IndexOptionsHash(pub String);
 
 /// Importance of a repository; bigger is more important.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(transparent)]
 pub struct Rank(pub u16);
 
 /// An indexed branch: a name and the commit it pointed at.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
 pub struct RepositoryBranch {
     pub name: BranchName,
     pub version: CommitId,
 }
 
-/// Repository metadata stored in every shard.
-#[derive(Debug, Clone, Default)]
+/// Repository metadata stored in every shard as a JSON object.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
 pub struct Repository {
+    #[serde(rename = "TenantID", default)]
     pub tenant_id: TenantId,
+    #[serde(rename = "ID", default)]
     pub id: zoekt_query::RepoId,
     pub name: RepoName,
+    #[serde(rename = "URL", default)]
     pub url: RepoUrl,
+    #[serde(default)]
     pub metadata: RepoMetadata,
+    #[serde(default)]
     pub source: RepoSource,
+    #[serde(default)]
     pub branches: GoVec<RepositoryBranch>,
+    #[serde(default, deserialize_with = "crate::shard::json::null_as_default")]
     pub sub_repo_map: std::collections::BTreeMap<SubRepoPath, Repository>,
+    #[serde(rename = "CommitURLTemplate", default)]
     pub commit_url_template: CommitUrlTemplate,
+    #[serde(rename = "FileURLTemplate", default)]
     pub file_url_template: FileUrlTemplate,
+    #[serde(default)]
     pub line_fragment_template: LineFragmentTemplate,
+    #[serde(skip)]
     pub(crate) priority: f64,
+    #[serde(default, deserialize_with = "crate::shard::json::null_as_default")]
     pub raw_config: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
     pub rank: Rank,
+    #[serde(default)]
     pub index_options: IndexOptionsHash,
+    #[serde(default)]
     pub has_symbols: SymbolIndex,
+    #[serde(default)]
     pub tombstone: Tombstone,
+    #[serde(default)]
     pub latest_commit_date: Timestamp,
+    /// Files removed from search; shards this crate writes have none.
+    #[serde(default, skip_serializing)]
+    pub(crate) file_tombstones: FileTombstones,
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped_files: SkippedFiles,
 }
 
 /// Documents skipped at index time, per reason (Go `zoekt.SkippedFiles`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
 pub struct SkippedFiles {
+    #[serde(skip_serializing_if = "is_zero")]
     pub too_large: SkippedFileCount,
+    #[serde(skip_serializing_if = "is_zero")]
     pub too_small: SkippedFileCount,
+    #[serde(skip_serializing_if = "is_zero")]
     pub binary: SkippedFileCount,
+    #[serde(skip_serializing_if = "is_zero")]
     pub too_many_trigrams: SkippedFileCount,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
 pub struct SkippedFileCount {
+    #[serde(skip_serializing_if = "is_zero")]
     pub total: u64,
+    #[serde(skip_serializing_if = "is_zero")]
     pub default_branch: u64,
+}
+
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -98,7 +189,11 @@ pub struct ParseRepoIdError {
 }
 
 /// Go's `Metadata map[string]string`, where nil and empty differ on the wire.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(
+    from = "Option<std::collections::BTreeMap<String, String>>",
+    into = "Option<std::collections::BTreeMap<String, String>>"
+)]
 pub enum RepoMetadata {
     #[default]
     Unset,
@@ -106,7 +201,8 @@ pub enum RepoMetadata {
 }
 
 /// Whether the repository has indexed ctags output (Go `HasSymbols`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(from = "bool", into = "bool")]
 pub enum SymbolIndex {
     #[default]
     Absent,
@@ -114,11 +210,59 @@ pub enum SymbolIndex {
 }
 
 /// Whether the repository may be searched (Go `Tombstone`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(from = "bool", into = "bool")]
 pub enum Tombstone {
     #[default]
     Searchable,
     Tombstoned,
+}
+
+impl From<Option<std::collections::BTreeMap<String, String>>> for RepoMetadata {
+    fn from(entries: Option<std::collections::BTreeMap<String, String>>) -> RepoMetadata {
+        entries.map_or(RepoMetadata::Unset, RepoMetadata::Entries)
+    }
+}
+
+impl From<RepoMetadata> for Option<std::collections::BTreeMap<String, String>> {
+    fn from(metadata: RepoMetadata) -> Option<std::collections::BTreeMap<String, String>> {
+        match metadata {
+            RepoMetadata::Unset => None,
+            RepoMetadata::Entries(entries) => Some(entries),
+        }
+    }
+}
+
+impl From<bool> for SymbolIndex {
+    fn from(has_symbols: bool) -> SymbolIndex {
+        if has_symbols {
+            SymbolIndex::Indexed
+        } else {
+            SymbolIndex::Absent
+        }
+    }
+}
+
+impl From<SymbolIndex> for bool {
+    fn from(symbols: SymbolIndex) -> bool {
+        symbols == SymbolIndex::Indexed
+    }
+}
+
+impl From<bool> for Tombstone {
+    fn from(tombstoned: bool) -> Tombstone {
+        if tombstoned {
+            Tombstone::Tombstoned
+        } else {
+            Tombstone::Searchable
+        }
+    }
+}
+
+impl From<Tombstone> for bool {
+    fn from(tombstone: Tombstone) -> bool {
+        tombstone == Tombstone::Tombstoned
+    }
 }
 
 /// Outcome of `Repository::merge_mutable` (Go's `mutated` result).
@@ -139,6 +283,32 @@ pub(crate) enum MergeError {
 }
 
 impl Repository {
+    /// A repository known only by its name; every other field is empty.
+    pub fn new(name: RepoName) -> Repository {
+        Repository {
+            tenant_id: TenantId::default(),
+            id: zoekt_query::RepoId::default(),
+            name,
+            url: RepoUrl::default(),
+            metadata: RepoMetadata::default(),
+            source: RepoSource::default(),
+            branches: GoVec::default(),
+            sub_repo_map: std::collections::BTreeMap::new(),
+            commit_url_template: CommitUrlTemplate::default(),
+            file_url_template: FileUrlTemplate::default(),
+            line_fragment_template: LineFragmentTemplate::default(),
+            priority: 0.0,
+            raw_config: std::collections::BTreeMap::new(),
+            rank: Rank::default(),
+            index_options: IndexOptionsHash::default(),
+            has_symbols: SymbolIndex::default(),
+            tombstone: Tombstone::default(),
+            latest_commit_date: Timestamp::default(),
+            file_tombstones: FileTombstones::default(),
+            skipped_files: SkippedFiles::default(),
+        }
+    }
+
     /// The "priority" from RawConfig, read when the metadata was loaded
     /// (Go `GetPriority`).
     pub fn priority(&self) -> f64 {
@@ -230,10 +400,35 @@ impl SkippedFiles {
     }
 }
 
-impl From<&GoUrl> for RepoName {
+impl RepoName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for RepoName {
+    type Error = EmptyRepoName;
+
+    fn try_from(name: String) -> Result<RepoName, EmptyRepoName> {
+        if name.is_empty() {
+            return Err(EmptyRepoName);
+        }
+        Ok(RepoName(name))
+    }
+}
+
+impl From<RepoName> for String {
+    fn from(name: RepoName) -> String {
+        name.0
+    }
+}
+
+impl TryFrom<&GoUrl> for RepoName {
+    type Error = EmptyRepoName;
+
     /// Go `filepath.Join(u.Host, u.Path)`.
-    fn from(url: &GoUrl) -> RepoName {
-        RepoName(GoUrl::join_segments(&[url.host(), url.path()]))
+    fn try_from(url: &GoUrl) -> Result<RepoName, EmptyRepoName> {
+        RepoName::try_from(GoUrl::join_segments(&[url.host(), url.path()]))
     }
 }
 
@@ -245,8 +440,7 @@ mod tests {
     fn repo(id: u32, name: &str) -> Repository {
         Repository {
             id: zoekt_query::RepoId::from(id),
-            name: RepoName(name.to_owned()),
-            ..Repository::default()
+            ..Repository::new(RepoName::try_from(name.to_owned()).unwrap())
         }
     }
 
@@ -390,7 +584,8 @@ mod tests {
 
     #[test]
     fn repo_name_from_url_joins_host_and_path() {
-        let name = |url: &str| RepoName::from(&url.parse::<GoUrl>().unwrap()).0;
+        let name =
+            |url: &str| String::from(RepoName::try_from(&url.parse::<GoUrl>().unwrap()).unwrap());
         assert_eq!(name("https://github.com/foo/bar"), "github.com/foo/bar");
         assert_eq!(name("https://github.com/foo/bar/"), "github.com/foo/bar");
         assert_eq!(name("https://host:8080/a/../b"), "host:8080/b");
@@ -398,7 +593,30 @@ mod tests {
     }
 
     #[test]
+    fn a_url_without_host_or_path_names_no_repository() {
+        assert_eq!(
+            RepoName::try_from(&"mailto:".parse::<GoUrl>().unwrap()),
+            Err(EmptyRepoName)
+        );
+    }
+
+    #[test]
+    fn an_empty_name_is_not_a_repository_name() {
+        assert_eq!(RepoName::try_from(String::new()), Err(EmptyRepoName));
+    }
+
+    #[test]
+    fn a_name_keeps_its_text() {
+        let name = RepoName::try_from(String::from("github.com/a/b")).unwrap();
+        assert_eq!(name.as_str(), "github.com/a/b");
+        assert_eq!(String::from(name), "github.com/a/b");
+    }
+
+    #[test]
     fn priority_defaults_to_zero() {
-        assert_eq!(Repository::default().priority(), 0.0);
+        assert_eq!(
+            Repository::new(RepoName::try_from(String::from("repo")).unwrap()).priority(),
+            0.0
+        );
     }
 }
