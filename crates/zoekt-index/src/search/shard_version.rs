@@ -50,3 +50,67 @@ impl From<&Path> for ShardVersion {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(path: &str) -> (String, i64) {
+        let ShardVersion { name, version } = ShardVersion::from(Path::new(path));
+        (name.to_string_lossy().into_owned(), version.0)
+    }
+
+    #[test]
+    fn splits_name_and_version_at_last_underscore() {
+        assert_eq!(
+            version("/idx/repo_v16.00000.zoekt"),
+            ("/idx/repo".to_owned(), 16)
+        );
+        assert_eq!(
+            version("/idx/github.com%2Fa_b_v17.00003.zoekt"),
+            ("/idx/github.com%2Fa_b".to_owned(), 17)
+        );
+    }
+
+    #[test]
+    fn name_without_underscore_is_unversioned() {
+        assert_eq!(
+            version("/idx/repo.zoekt"),
+            ("/idx/repo.zoekt".to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn underscore_without_following_dot_is_unversioned() {
+        assert_eq!(
+            version("/idx.d/repo_v16"),
+            ("/idx.d/repo_v16".to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn dot_right_after_underscore_is_unversioned() {
+        assert_eq!(
+            version("/idx/repo_.zoekt"),
+            ("/idx/repo_.zoekt".to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn non_numeric_version_is_unversioned() {
+        assert_eq!(
+            version("/idx/repo_vx.zoekt"),
+            ("/idx/repo_vx.zoekt".to_owned(), 0)
+        );
+        assert_eq!(
+            version("/idx/repo_v.zoekt"),
+            ("/idx/repo_v.zoekt".to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn byte_after_underscore_is_skipped_whatever_it_is() {
+        assert_eq!(version("/idx/repo_x16.zoekt"), ("/idx/repo".to_owned(), 16));
+        assert_eq!(version("/idx/repo_v-3.zoekt"), ("/idx/repo".to_owned(), -3));
+    }
+}

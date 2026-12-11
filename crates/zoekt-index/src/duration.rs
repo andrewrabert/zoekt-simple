@@ -304,3 +304,202 @@ impl std::str::FromStr for NanoDuration {
         Ok(NanoDuration(d as i64))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_like_go() {
+        let cases: [(i64, &str); 14] = [
+            (0, "0s"),
+            (1, "1ns"),
+            (1_100, "1.1\u{b5}s"),
+            (2_200_000, "2.2ms"),
+            (3_300_000_000, "3.3s"),
+            (4 * 60 * 1_000_000_000 + 5_000_000_000, "4m5s"),
+            (4 * 60 * 1_000_000_000 + 5_001_000_000, "4m5.001s"),
+            (
+                5 * 3_600_000_000_000 + 6 * 60_000_000_000 + 7_001_000_000,
+                "5h6m7.001s",
+            ),
+            (8 * 60_000_000_000 + 1, "8m0.000000001s"),
+            (3_600_000_000_000, "1h0m0s"),
+            (-1, "-1ns"),
+            (-1_500_000_000, "-1.5s"),
+            (i64::MAX, "2562047h47m16.854775807s"),
+            (i64::MIN, "-2562047h47m16.854775808s"),
+        ];
+        for (nanos, text) in cases {
+            assert_eq!(NanoDuration(nanos).to_string(), text, "{nanos}ns");
+        }
+    }
+
+    #[test]
+    fn parses_like_go() {
+        let cases: [(&str, i64); 28] = [
+            ("0", 0),
+            ("-0", 0),
+            ("+0", 0),
+            ("5s", 5_000_000_000),
+            ("+5s", 5_000_000_000),
+            ("-5s", -5_000_000_000),
+            ("5.6s", 5_600_000_000),
+            ("5.s", 5_000_000_000),
+            (".5s", 500_000_000),
+            ("1.004s", 1_004_000_000),
+            ("100.00100s", 100_001_000_000),
+            ("10ns", 10),
+            ("11us", 11_000),
+            ("12\u{b5}s", 12_000),
+            ("12\u{3bc}s", 12_000),
+            ("13ms", 13_000_000),
+            ("15m", 900_000_000_000),
+            ("16h", 57_600_000_000_000),
+            ("3h30m", 12_600_000_000_000),
+            ("10.5s4m", 250_500_000_000),
+            ("-2m3.4s", -123_400_000_000),
+            ("1h2m3s4ms5us6ns", 3_723_004_005_006),
+            ("39h9m14.425s", 140_954_425_000_000),
+            ("0.3333333333333333333h", 1_200_000_000_000),
+            ("9007199254740993ns", 9_007_199_254_740_993),
+            ("9223372036854775807ns", i64::MAX),
+            ("9223372036854775.807us", i64::MAX),
+            ("-9223372036854775808ns", i64::MIN),
+        ];
+        for (text, nanos) in cases {
+            assert_eq!(
+                text.parse::<NanoDuration>(),
+                Ok(NanoDuration(nanos)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_durations() {
+        for text in ["", "-", "+", "s", ".", "-.", ".s", "+.s", "x5s"] {
+            assert_eq!(
+                text.parse::<NanoDuration>(),
+                Err(ParseDurationError::Invalid(text.to_owned())),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_numbers_without_unit() {
+        for text in ["3", "-3", "1.5", "1s2", "1.1.1s"] {
+            assert_eq!(
+                text.parse::<NanoDuration>(),
+                Err(ParseDurationError::MissingUnit(text.to_owned())),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_units() {
+        assert_eq!(
+            "1d".parse::<NanoDuration>(),
+            Err(ParseDurationError::UnknownUnit {
+                unit: "d".to_owned(),
+                input: "1d".to_owned()
+            })
+        );
+        assert_eq!(
+            "1s-2s".parse::<NanoDuration>(),
+            Err(ParseDurationError::UnknownUnit {
+                unit: "s-".to_owned(),
+                input: "1s-2s".to_owned()
+            })
+        );
+        assert_eq!(
+            "2sec".parse::<NanoDuration>(),
+            Err(ParseDurationError::UnknownUnit {
+                unit: "sec".to_owned(),
+                input: "2sec".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_overflowing_durations() {
+        for text in [
+            "9223372036854775808ns",
+            "9223372036854775810ns",
+            "-9223372036854775809ns",
+            "3000000h",
+            "99999999999999999999s",
+        ] {
+            assert_eq!(
+                text.parse::<NanoDuration>(),
+                Err(ParseDurationError::Invalid(text.to_owned())),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn displays_parse_errors_with_quoted_input() {
+        assert_eq!(
+            ParseDurationError::Invalid("x".to_owned()).to_string(),
+            "invalid duration \"x\""
+        );
+        assert_eq!(
+            ParseDurationError::MissingUnit("3".to_owned()).to_string(),
+            "missing unit in duration \"3\""
+        );
+        assert_eq!(
+            ParseDurationError::UnknownUnit {
+                unit: "d".to_owned(),
+                input: "1d".to_owned()
+            }
+            .to_string(),
+            "unknown unit \"d\" in duration \"1d\""
+        );
+    }
+
+    #[test]
+    fn formatted_durations_parse_back() {
+        for nanos in [1, 1_100, 2_200_000, 3_723_004_005_006, i64::MAX, -42] {
+            let text = NanoDuration(nanos).to_string();
+            assert_eq!(
+                text.parse::<NanoDuration>(),
+                Ok(NanoDuration(nanos)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_durations_saturate_to_zero_std_duration() {
+        assert_eq!(NanoDuration(-1).saturating_std(), std::time::Duration::ZERO);
+        assert_eq!(
+            NanoDuration(1_500).saturating_std(),
+            std::time::Duration::from_nanos(1_500)
+        );
+    }
+
+    #[test]
+    fn std_durations_saturate_at_i64_max() {
+        assert_eq!(
+            NanoDuration::from(std::time::Duration::from_millis(3)),
+            NanoDuration(3_000_000)
+        );
+        assert_eq!(
+            NanoDuration::from(std::time::Duration::MAX),
+            NanoDuration(i64::MAX)
+        );
+    }
+
+    #[test]
+    fn addition_wraps_like_go() {
+        let mut total = NanoDuration(i64::MAX);
+        total += NanoDuration(1);
+        assert_eq!(total, NanoDuration(i64::MIN));
+        let mut total = NanoDuration(5);
+        total += NanoDuration(-7);
+        assert_eq!(total, NanoDuration(-2));
+    }
+}

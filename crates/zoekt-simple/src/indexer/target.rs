@@ -158,3 +158,170 @@ impl RepoMatch<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::config::Config;
+
+    /// Compiles the only index of a config with the given index body.
+    fn compile(index_yaml: &str) -> Result<IndexTarget, TargetError> {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        std::fs::write(&path, format!("indexes:\n  main:\n{index_yaml}")).unwrap();
+        let config = Config::load(&path).unwrap();
+        let (name, index) = config.resolved_indexes().into_iter().next().unwrap();
+        IndexTarget::compile(
+            name,
+            zoekt_index::IndexDir::from(PathBuf::from("/data/index/main")),
+            &index,
+        )
+    }
+
+    fn repo(name: &str) -> RepoPath {
+        RepoPath::from(name.to_owned())
+    }
+
+    fn branch_names(branches: Vec<zoekt_index::BranchName>) -> Vec<String> {
+        branches.into_iter().map(|branch| branch.0).collect()
+    }
+
+    #[test]
+    fn keeps_its_name_and_index_dir() {
+        let target = compile("    exclude: []\n").unwrap();
+        assert_eq!(target.name().as_str(), "main");
+        assert_eq!(
+            target.index_dir().as_path(),
+            std::path::Path::new("/data/index/main")
+        );
+    }
+
+    #[test]
+    fn a_target_without_include_rules_takes_every_repository() {
+        let target = compile("    exclude: []\n").unwrap();
+        assert!(matches!(
+            target.match_repo(&repo("github.com/o/r")),
+            RepoMatch::CatchAll
+        ));
+    }
+
+    #[test]
+    fn exclusions_win_over_inclusions() {
+        let target =
+            compile("    include:\n      - repo: github.com/\n    exclude:\n      - /archive-\n")
+                .unwrap();
+        assert!(matches!(
+            target.match_repo(&repo("github.com/o/archive-old")),
+            RepoMatch::Excluded
+        ));
+        assert!(matches!(
+            target.match_repo(&repo("github.com/o/live")),
+            RepoMatch::Included(RefSelection::Head)
+        ));
+    }
+
+    #[test]
+    fn exclusions_apply_to_catch_all_targets() {
+        let target = compile("    exclude:\n      - ^gitlab\\.com/\n").unwrap();
+        assert!(matches!(
+            target.match_repo(&repo("gitlab.com/o/r")),
+            RepoMatch::Excluded
+        ));
+        assert!(matches!(
+            target.match_repo(&repo("github.com/o/r")),
+            RepoMatch::CatchAll
+        ));
+    }
+
+    #[test]
+    fn a_repository_matching_no_include_rule_is_unmatched() {
+        let target = compile("    include:\n      - repo: ^github\\.com/core/\n").unwrap();
+        assert!(matches!(
+            target.match_repo(&repo("github.com/other/r")),
+            RepoMatch::Unmatched
+        ));
+    }
+
+    #[test]
+    fn the_first_matching_include_rule_selects_the_refs() {
+        let target = compile(concat!(
+            "    include:\n",
+            "      - repo: ^github\\.com/core/\n",
+            "        refs: ^release/\n",
+            "      - repo: ^github\\.com/\n",
+        ))
+        .unwrap();
+        assert!(matches!(
+            target.match_repo(&repo("github.com/core/api")),
+            RepoMatch::Included(RefSelection::Matching(_))
+        ));
+        assert!(matches!(
+            target.match_repo(&repo("github.com/misc/api")),
+            RepoMatch::Included(RefSelection::Head)
+        ));
+    }
+
+    #[test]
+    fn invalid_patterns_name_the_offending_pattern() {
+        let err = compile("    include:\n      - repo: \"(\"\n").unwrap_err();
+        assert!(matches!(&err, TargetError::IncludeRepo { pattern, .. } if pattern == "("));
+        assert_eq!(err.to_string(), "invalid include repo pattern \"(\"");
+
+        let err = compile("    include:\n      - repo: x\n        refs: \"[\"\n").unwrap_err();
+        assert!(matches!(&err, TargetError::IncludeRefs { pattern, .. } if pattern == "["));
+        assert_eq!(err.to_string(), "invalid include refs pattern \"[\"");
+
+        let err = compile("    exclude:\n      - \"*\"\n").unwrap_err();
+        assert!(matches!(&err, TargetError::Exclude { pattern, .. } if pattern == "*"));
+        assert_eq!(err.to_string(), "invalid exclude pattern \"*\"");
+    }
+
+    #[test]
+    fn excluded_and_unmatched_repositories_have_no_branches() {
+        let dir = zoekt_git::GitDir::from(PathBuf::from("/nonexistent.git"));
+        assert!(RepoMatch::Excluded.branches(&dir).is_empty());
+        assert!(RepoMatch::Unmatched.branches(&dir).is_empty());
+    }
+
+    #[test]
+    fn head_selections_index_head_only() {
+        let dir = zoekt_git::GitDir::from(PathBuf::from("/nonexistent.git"));
+        assert_eq!(branch_names(RepoMatch::CatchAll.branches(&dir)), ["HEAD"]);
+        assert_eq!(
+            branch_names(RepoMatch::Included(&RefSelection::Head).branches(&dir)),
+            ["HEAD"]
+        );
+    }
+
+    #[test]
+    fn a_refs_pattern_keeps_matching_branches_and_tags() {
+        let temp = tempfile::tempdir().unwrap();
+        gix::init_bare(temp.path()).unwrap();
+        for name in [
+            "refs/heads/main",
+            "refs/heads/release/1.0",
+            "refs/tags/v1.0",
+            "refs/tags/release/2.0",
+        ] {
+            let path = temp.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "0123456789012345678901234567890123456789\n").unwrap();
+        }
+        let dir = zoekt_git::GitDir::from(temp.path().to_path_buf());
+        let pattern = RefSelection::Matching("^(main|release/)".parse().unwrap());
+        assert_eq!(
+            branch_names(RepoMatch::Included(&pattern).branches(&dir)),
+            ["main", "release/1.0", "release/2.0"]
+        );
+    }
+
+    #[test]
+    fn a_refs_pattern_on_an_unreadable_repository_skips_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = zoekt_git::GitDir::from(temp.path().join("missing.git"));
+        let pattern = RefSelection::Matching(".*".parse().unwrap());
+        assert!(RepoMatch::Included(&pattern).branches(&dir).is_empty());
+    }
+}

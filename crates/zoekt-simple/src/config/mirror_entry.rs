@@ -159,3 +159,53 @@ impl GitRepo {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_url_repo_has_no_name() {
+        let repo = GitRepo::Url("https://example.com/a.git".to_owned());
+        assert_eq!(repo.url(), "https://example.com/a.git");
+        assert_eq!(repo.name(), "");
+    }
+
+    #[test]
+    fn detailed_repo_exposes_url_and_name() {
+        let repo = GitRepo::Detailed {
+            url: "https://example.com/a.git".to_owned(),
+            name: "alpha".to_owned(),
+        };
+        assert_eq!(repo.url(), "https://example.com/a.git");
+        assert_eq!(repo.name(), "alpha");
+    }
+
+    #[test]
+    fn renaming_keeps_the_url() {
+        let bare = GitRepo::Url("https://example.com/a.git".to_owned());
+        assert_eq!(
+            bare.with_name("^a$".to_owned()),
+            GitRepo::Detailed {
+                url: "https://example.com/a.git".to_owned(),
+                name: "^a$".to_owned(),
+            }
+        );
+        let detailed = GitRepo::Detailed {
+            url: "u".to_owned(),
+            name: "old".to_owned(),
+        };
+        assert_eq!(
+            detailed.with_name("new".to_owned()),
+            GitRepo::Detailed {
+                url: "u".to_owned(),
+                name: "new".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn org_discovery_defaults_to_configured_orgs() {
+        assert_eq!(OrgDiscovery::default(), OrgDiscovery::Configured);
+    }
+}

@@ -121,3 +121,107 @@ impl NgramIndex {
         Ngram::from(u64::from_be_bytes(bytes))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::shard::postings::PostingsBuilder;
+    use crate::shard::writer::ShardWriter;
+
+    /// Text with well over one bucket of distinct ngrams.
+    fn varied_text() -> Vec<u8> {
+        let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut state: u32 = 7;
+        (0..3000)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                alphabet[(state >> 16) as usize % alphabet.len()]
+            })
+            .collect()
+    }
+
+    fn mapped_postings(text: &[u8]) -> (tempfile::NamedTempFile, IndexFile, NgramIndex) {
+        use std::io::Write as _;
+        let mut builder = PostingsBuilder::new();
+        builder.add(text, &[]).expect("adds");
+        let mut writer = ShardWriter::new(Vec::new());
+        let sections = builder.write(&mut writer).expect("writes");
+        let mut temp = tempfile::NamedTempFile::new().expect("temp file");
+        temp.write_all(&writer.into_inner()).expect("writes");
+        let file = IndexFile::open(temp.path()).expect("maps");
+        let index =
+            NgramIndex::load(&file, sections.ngram_text, &sections.postings).expect("loads");
+        (temp, file, index)
+    }
+
+    #[test]
+    fn finds_every_ngram_across_buckets_at_its_first_offset() {
+        let text = varied_text();
+        let (_temp, file, index) = mapped_postings(&text);
+        let offsets = Ngram::split(&text);
+        let distinct: std::collections::BTreeSet<Ngram> =
+            offsets.iter().map(|offset| offset.ngram).collect();
+        assert!(distinct.len() > 2 * NGRAM_BUCKET_SIZE);
+        assert_eq!(
+            index.size_bytes(),
+            56 + (distinct.len() - 1) / NGRAM_BUCKET_SIZE * 8
+        );
+
+        for offset in offsets.iter().rev() {
+            let PostingLookup::Found(section) = index.get(&file, offset.ngram) else {
+                panic!("ngram {} is indexed", offset.ngram);
+            };
+            let first = offsets
+                .iter()
+                .find(|candidate| candidate.ngram == offset.ngram)
+                .expect("ngram occurs");
+            let postings = file.read(section).expect("reads postings");
+            let mut value: u64 = 0;
+            for (shift, &byte) in postings.iter().enumerate() {
+                value |= u64::from(byte & 0x7f) << (7 * shift);
+                if byte < 0x80 {
+                    break;
+                }
+            }
+            assert_eq!(value, first.index as u64, "{}", offset.ngram);
+        }
+    }
+
+    #[test]
+    fn missing_ngrams_are_absent() {
+        let (_temp, file, index) = mapped_postings(&varied_text());
+        assert_eq!(
+            index.get(&file, Ngram::from(['A', 'B', 'C'])),
+            PostingLookup::Absent
+        );
+        assert_eq!(
+            index.get(&file, Ngram::from(['~', '~', '~'])),
+            PostingLookup::Absent
+        );
+        assert_eq!(index.get(&file, Ngram::from(0_u64)), PostingLookup::Absent);
+    }
+
+    #[test]
+    fn last_posting_list_runs_to_the_posting_index() {
+        let (_temp, file, index) = mapped_postings(b"abcd");
+        let PostingLookup::Found(bcd) = index.get(&file, Ngram::from(['b', 'c', 'd'])) else {
+            panic!("bcd is indexed");
+        };
+        assert_eq!(file.read(bcd), Ok(&[1_u8][..]));
+        let PostingLookup::Found(abc) = index.get(&file, Ngram::from(['a', 'b', 'c'])) else {
+            panic!("abc is indexed");
+        };
+        assert_eq!(file.read(abc), Ok(&[0_u8][..]));
+    }
+
+    #[test]
+    fn empty_corpus_has_no_ngrams() {
+        let (_temp, file, index) = mapped_postings(b"");
+        assert_eq!(
+            index.get(&file, Ngram::from(['a', 'b', 'c'])),
+            PostingLookup::Absent
+        );
+        assert_eq!(index.size_bytes(), 56);
+    }
+}

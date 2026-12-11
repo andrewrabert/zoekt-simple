@@ -129,3 +129,117 @@ impl Interpreter {
             .unwrap_or(&[])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn interpreter(name: &str) -> Shebang {
+        Shebang::Interpreter(Interpreter(name.to_owned()))
+    }
+
+    #[test]
+    fn absolute_interpreter_path() {
+        assert_eq!(Shebang::of(b"#!/bin/bash\necho hi\n"), interpreter("bash"));
+        assert_eq!(Shebang::of(b"#! /usr/bin/ruby -w\n"), interpreter("ruby"));
+    }
+
+    #[test]
+    fn env_names_the_interpreter() {
+        assert_eq!(
+            Shebang::of(b"#!/usr/bin/env python3\n"),
+            interpreter("python3")
+        );
+    }
+
+    #[test]
+    fn env_options_and_variables_are_skipped() {
+        assert_eq!(
+            Shebang::of(b"#!/usr/bin/env -S node --harmony\n"),
+            interpreter("node")
+        );
+        assert_eq!(
+            Shebang::of(b"#!/usr/bin/env FOO=1 ruby\n"),
+            interpreter("ruby")
+        );
+        assert_eq!(
+            Shebang::of(b"#!/usr/bin/env -i /opt/bin/perl\n"),
+            interpreter("perl")
+        );
+    }
+
+    #[test]
+    fn env_without_command_is_absent() {
+        assert_eq!(Shebang::of(b"#!/usr/bin/env\n"), Shebang::Absent);
+    }
+
+    #[test]
+    fn missing_or_empty_shebang_is_absent() {
+        assert_eq!(Shebang::of(b""), Shebang::Absent);
+        assert_eq!(Shebang::of(b"#!\n"), Shebang::Absent);
+        assert_eq!(Shebang::of(b"#!   \n"), Shebang::Absent);
+        assert_eq!(Shebang::of(b"echo hi\n#!/bin/bash\n"), Shebang::Absent);
+        assert_eq!(Shebang::of(b" #!/bin/bash\n"), Shebang::Absent);
+    }
+
+    #[test]
+    fn python_minor_version_is_dropped() {
+        assert_eq!(
+            Shebang::of(b"#!/usr/bin/python2.7\n"),
+            interpreter("python2")
+        );
+        assert_eq!(
+            Shebang::of(b"#!/usr/bin/env python3.11\n"),
+            interpreter("python3")
+        );
+    }
+
+    #[test]
+    fn sh_script_reexecuting_another_interpreter() {
+        assert_eq!(
+            Shebang::of(b"#!/bin/sh\n# comment\nexec tclsh \"$0\" \"$@\"\n"),
+            interpreter("tclsh")
+        );
+        assert_eq!(
+            Shebang::of(b"#!/bin/sh\r\nexec wish \"$0\" \"$@\"\r\n"),
+            interpreter("wish")
+        );
+    }
+
+    #[test]
+    fn sh_reexec_is_only_searched_in_first_five_lines() {
+        assert_eq!(
+            Shebang::of(b"#!/bin/sh\n2\n3\n4\n5\nexec tclsh \"$0\" \"$@\"\n"),
+            interpreter("sh")
+        );
+    }
+
+    #[test]
+    fn plain_sh_script() {
+        assert_eq!(Shebang::of(b"#!/bin/sh\necho hi\n"), interpreter("sh"));
+        assert_eq!(Shebang::of(b"#!/bin/sh"), interpreter("sh"));
+    }
+
+    #[test]
+    fn osascript_running_another_language_is_absent() {
+        assert_eq!(
+            Shebang::of(b"#!/usr/bin/osascript -l JavaScript\n"),
+            Shebang::Absent
+        );
+        assert_eq!(
+            Shebang::of(b"#!/usr/bin/osascript\n"),
+            interpreter("osascript")
+        );
+    }
+
+    #[test]
+    fn interpreter_languages() {
+        assert_eq!(Interpreter("python3".to_owned()).languages(), &["Python"]);
+        assert_eq!(Interpreter("perl".to_owned()).languages(), &["Perl", "Pod"]);
+        assert!(
+            Interpreter("nosuchinterpreter".to_owned())
+                .languages()
+                .is_empty()
+        );
+    }
+}

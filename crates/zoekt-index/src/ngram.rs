@@ -119,3 +119,135 @@ impl fmt::Display for Ngram {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ngram(text: &str) -> Ngram {
+        let runes: Vec<char> = text.chars().collect();
+        Ngram::from([runes[0], runes[1], runes[2]])
+    }
+
+    #[test]
+    fn packs_three_runes_into_21_bit_fields() {
+        let packed = ngram("abc");
+        assert_eq!(u64::from(packed), 0x61 << 42 | 0x62 << 21 | 0x63);
+        assert_eq!(packed.runes(), [0x61, 0x62, 0x63]);
+        assert_eq!(packed.to_string(), "abc");
+    }
+
+    #[test]
+    fn round_trips_through_u64() {
+        let packed = ngram("x\u{1F600}z");
+        assert_eq!(Ngram::from(u64::from(packed)), packed);
+        assert_eq!(packed.runes(), [0x78, 0x1F600, 0x7A]);
+    }
+
+    #[test]
+    fn displays_non_scalar_runes_as_replacement_characters() {
+        assert_eq!(Ngram::from(0xD800_u64).to_string(), "\0\0\u{FFFD}");
+    }
+
+    #[test]
+    fn splits_text_into_an_ngram_per_rune_position() {
+        assert_eq!(
+            Ngram::split(b"abcd"),
+            [
+                NgramOffset {
+                    ngram: ngram("abc"),
+                    index: 0
+                },
+                NgramOffset {
+                    ngram: ngram("bcd"),
+                    index: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn splits_text_shorter_than_three_runes_into_nothing() {
+        assert!(Ngram::split(b"").is_empty());
+        assert!(Ngram::split(b"ab").is_empty());
+    }
+
+    #[test]
+    fn splits_multibyte_runes_as_single_positions() {
+        let grams: Vec<String> = Ngram::split("h\u{e9}llo".as_bytes())
+            .into_iter()
+            .map(|offset| offset.ngram.to_string())
+            .collect();
+        assert_eq!(grams, ["h\u{e9}l", "\u{e9}ll", "llo"]);
+    }
+
+    #[test]
+    fn splits_each_invalid_byte_into_a_replacement_rune() {
+        let grams: Vec<Ngram> = Ngram::split(&[b'a', 0xFF, 0xFE, b'b'])
+            .into_iter()
+            .map(|offset| offset.ngram)
+            .collect();
+        assert_eq!(
+            grams,
+            [
+                Ngram::from(['a', '\u{FFFD}', '\u{FFFD}']),
+                Ngram::from(['\u{FFFD}', '\u{FFFD}', 'b']),
+            ]
+        );
+    }
+
+    #[test]
+    fn enumerates_case_variants_in_odometer_order_ending_with_itself() {
+        let variants: Vec<String> = ngram("aBc")
+            .case_variants()
+            .into_iter()
+            .map(|variant| variant.to_string())
+            .collect();
+        assert_eq!(
+            variants,
+            ["ABc", "abc", "Abc", "aBC", "ABC", "abC", "AbC", "aBc"]
+        );
+    }
+
+    #[test]
+    fn caseless_ngram_has_only_itself_as_variant() {
+        assert_eq!(ngram("1-2").case_variants(), [ngram("1-2")]);
+    }
+
+    #[test]
+    fn non_scalar_runes_have_no_case_variants() {
+        let surrogate = Ngram::from(0xD800_u64);
+        assert_eq!(surrogate.case_variants(), [surrogate]);
+    }
+
+    #[test]
+    fn orders_offsets_by_ngram_then_index() {
+        let mut offsets = vec![
+            NgramOffset {
+                ngram: ngram("bbb"),
+                index: 0,
+            },
+            NgramOffset {
+                ngram: ngram("aaa"),
+                index: 2,
+            },
+            NgramOffset {
+                ngram: ngram("aaa"),
+                index: 1,
+            },
+        ];
+        offsets.sort();
+        let order: Vec<(String, usize)> = offsets
+            .into_iter()
+            .map(|offset| (offset.ngram.to_string(), offset.index))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("aaa".to_owned(), 1),
+                ("aaa".to_owned(), 2),
+                ("bbb".to_owned(), 0)
+            ]
+        );
+    }
+}

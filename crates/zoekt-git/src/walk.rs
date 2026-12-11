@@ -272,3 +272,539 @@ impl<'c> RepoWalker<'c> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::{
+        repo::tests::{Fixture, Mode, root_tree},
+        repo_cache::RepoCacheDir,
+    };
+
+    fn tree_path(text: &str) -> TreePath {
+        TreePath::from(BString::from(text))
+    }
+
+    fn branch(name: &str) -> BranchName {
+        BranchName(name.to_owned())
+    }
+
+    fn source(fixture: &Fixture, url: &str) -> Rc<Source> {
+        Rc::new(Source {
+            repo: Rc::new(fixture.repo()),
+            url: match url {
+                "" => BaseUrl::Unknown,
+                url => BaseUrl::Known(Box::new(url.parse().expect("the URL parses"))),
+            },
+        })
+    }
+
+    /// Each collected file's full path with the branches that contain it.
+    type FileBranches = Vec<(String, Vec<String>)>;
+
+    /// Collects the trees in order, each on its branch, and returns the files
+    /// as (full path, branches) sorted by path, with the submodule versions
+    /// of the last tree.
+    fn collect(
+        source: Rc<Source>,
+        cache_dir: &Path,
+        trees: &[(ObjectId, &str)],
+    ) -> (FileBranches, BTreeMap<TreePath, ObjectId>) {
+        let mut cache = RepoCache::new(RepoCacheDir::from(cache_dir.to_path_buf()));
+        let repo = Rc::clone(&source.repo);
+        let mut walker = RepoWalker::new(source, &mut cache);
+        let mut versions = BTreeMap::new();
+        for (root, name) in trees {
+            let tree = repo.tree(&root_tree(*root)).expect("read tree");
+            versions = walker
+                .collect_files(&tree, &branch(name))
+                .expect("collect files");
+        }
+        let mut files: FileBranches = walker
+            .into_files()
+            .into_iter()
+            .map(|(key, location)| {
+                (
+                    key.full_path().to_string(),
+                    location
+                        .branches
+                        .into_iter()
+                        .map(|branch| branch.0)
+                        .collect(),
+                )
+            })
+            .collect();
+        files.sort();
+        (files, versions)
+    }
+
+    fn strings(files: &[(&str, &[&str])]) -> FileBranches {
+        files
+            .iter()
+            .map(|(path, branches)| {
+                (
+                    (*path).to_owned(),
+                    branches.iter().map(|branch| (*branch).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    const MISSING: [u8; 20] = [0xab; 20];
+
+    #[test]
+    fn full_path_joins_the_sub_repository_and_the_path() {
+        let key = FileKey {
+            sub_repo_path: tree_path("lib"),
+            path: tree_path("src/a.rs"),
+            id: ObjectId::null(gix::hash::Kind::Sha1),
+        };
+        assert_eq!(key.full_path(), tree_path("lib/src/a.rs"));
+    }
+
+    #[test]
+    fn full_path_of_a_main_repository_file_is_its_path() {
+        let key = FileKey {
+            sub_repo_path: TreePath::default(),
+            path: tree_path("a.rs"),
+            id: ObjectId::null(gix::hash::Kind::Sha1),
+        };
+        assert_eq!(key.full_path(), tree_path("a.rs"));
+    }
+
+    #[test]
+    fn nesting_a_key_prefixes_its_sub_repository_path() {
+        let id = ObjectId::null(gix::hash::Kind::Sha1);
+        let nested = FileKey {
+            sub_repo_path: tree_path("inner"),
+            path: tree_path("a.rs"),
+            id,
+        }
+        .nested_in(&tree_path("lib"));
+        assert_eq!(
+            nested,
+            FileKey {
+                sub_repo_path: tree_path("lib/inner"),
+                path: tree_path("a.rs"),
+                id,
+            }
+        );
+        let top = FileKey {
+            sub_repo_path: TreePath::default(),
+            path: tree_path("a.rs"),
+            id,
+        }
+        .nested_in(&tree_path("lib"));
+        assert_eq!(top.sub_repo_path, tree_path("lib"));
+    }
+
+    #[test]
+    fn document_reads_the_blob_content() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let id = fixture.blob(b"fn main() {}\n");
+        let location = BlobLocation {
+            source: source(&fixture, ""),
+            branches: vec![branch("main"), branch("dev")],
+        };
+        let key = FileKey {
+            sub_repo_path: tree_path("lib"),
+            path: tree_path("main.rs"),
+            id,
+        };
+        assert_eq!(
+            location.document(&key).expect("read blob"),
+            Document {
+                name: FileName::from(b"lib/main.rs".to_vec()),
+                sub_repo_path: SubRepoPath("lib".to_owned()),
+                branches: vec![branch("main"), branch("dev")],
+                content: DocumentContent::Bytes(b"fn main() {}\n".to_vec()),
+            }
+        );
+    }
+
+    #[test]
+    fn missing_blob_is_skipped_as_too_large() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let location = BlobLocation {
+            source: source(&fixture, ""),
+            branches: vec![branch("main")],
+        };
+        let key = FileKey {
+            sub_repo_path: TreePath::default(),
+            path: tree_path("gone.bin"),
+            id: ObjectId::from_bytes_or_panic(&MISSING),
+        };
+        assert_eq!(
+            location.document(&key).expect("lookup").content,
+            DocumentContent::Skipped(SkipReason::TooLarge)
+        );
+    }
+
+    #[test]
+    fn oversized_blob_is_skipped_without_reading_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let id = fixture.blob(&vec![b'a'; 2 * 1024 * 1024 + 1]);
+        let location = BlobLocation {
+            source: source(&fixture, ""),
+            branches: vec![branch("main")],
+        };
+        let key = FileKey {
+            sub_repo_path: TreePath::default(),
+            path: tree_path("big.txt"),
+            id,
+        };
+        assert_eq!(
+            location.document(&key).expect("lookup").content,
+            DocumentContent::Skipped(SkipReason::TooLarge)
+        );
+    }
+
+    #[test]
+    fn blob_at_the_size_limit_is_read() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let content = vec![b'a'; 2 * 1024 * 1024];
+        let id = fixture.blob(&content);
+        let location = BlobLocation {
+            source: source(&fixture, ""),
+            branches: vec![branch("main")],
+        };
+        let key = FileKey {
+            sub_repo_path: TreePath::default(),
+            path: tree_path("edge.txt"),
+            id,
+        };
+        assert_eq!(
+            location.document(&key).expect("lookup").content,
+            DocumentContent::Bytes(content)
+        );
+    }
+
+    #[test]
+    fn collects_files_except_ignored_ones() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let blob = fixture.blob(b"x");
+        let ignore = fixture.tree(&[(Mode::Blob, "ignore", fixture.blob(b"vendor/\n"))]);
+        let vendor = fixture.tree(&[(Mode::Blob, "dep.go", blob)]);
+        let dir = fixture.tree(&[(Mode::Blob, "b.go", blob)]);
+        let root = fixture.tree(&[
+            (Mode::Tree, ".sourcegraph", ignore),
+            (Mode::Blob, "a.go", blob),
+            (Mode::Tree, "dir", dir),
+            (Mode::Tree, "vendor", vendor),
+        ]);
+        let cache = tempfile::tempdir().expect("tempdir");
+        let (files, versions) = collect(source(&fixture, ""), cache.path(), &[(root, "main")]);
+        assert_eq!(
+            files,
+            strings(&[
+                (".sourcegraph/ignore", &["main"]),
+                ("a.go", &["main"]),
+                ("dir/b.go", &["main"]),
+            ])
+        );
+        assert!(versions.is_empty());
+    }
+
+    #[test]
+    fn same_blob_on_several_branches_records_every_branch() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let shared = fixture.blob(b"shared");
+        let changed = fixture.blob(b"changed");
+        let main = fixture.tree(&[(Mode::Blob, "a.go", shared), (Mode::Blob, "b.go", shared)]);
+        let dev = fixture.tree(&[(Mode::Blob, "a.go", shared), (Mode::Blob, "b.go", changed)]);
+        let cache = tempfile::tempdir().expect("tempdir");
+        let (files, _) = collect(
+            source(&fixture, ""),
+            cache.path(),
+            &[(main, "main"), (dev, "dev")],
+        );
+        assert_eq!(
+            files,
+            strings(&[
+                ("a.go", &["main", "dev"]),
+                ("b.go", &["dev"]),
+                ("b.go", &["main"]),
+            ])
+        );
+    }
+
+    #[test]
+    fn unreadable_tree_is_skipped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let root = fixture.tree(&[
+            (Mode::Blob, "a.go", fixture.blob(b"x")),
+            (Mode::Tree, "gone", ObjectId::from_bytes_or_panic(&MISSING)),
+        ]);
+        let cache = tempfile::tempdir().expect("tempdir");
+        let (files, _) = collect(source(&fixture, ""), cache.path(), &[(root, "main")]);
+        assert_eq!(files, strings(&[("a.go", &["main"])]));
+    }
+
+    #[test]
+    fn unreadable_ignore_directory_fails_the_walk() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let missing = ObjectId::from_bytes_or_panic(&MISSING);
+        let root = fixture.tree(&[(Mode::Tree, ".sourcegraph", missing)]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        let cache_dir = tempfile::tempdir().expect("tempdir");
+        let mut cache = RepoCache::new(RepoCacheDir::from(cache_dir.path().to_path_buf()));
+        let mut walker = RepoWalker::new(source(&fixture, ""), &mut cache);
+        let Err(CollectError::IgnoreTree { path, id }) =
+            walker.collect_files(&tree, &branch("main"))
+        else {
+            panic!("an unreadable .sourcegraph tree fails");
+        };
+        assert_eq!(path, BString::from(".sourcegraph"));
+        assert_eq!(id, missing);
+    }
+
+    #[test]
+    fn invalid_ignore_file_fails_the_walk() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let ignore = fixture.tree(&[(Mode::Blob, "ignore", fixture.blob(b"[\n"))]);
+        let root = fixture.tree(&[(Mode::Tree, ".sourcegraph", ignore)]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        let cache_dir = tempfile::tempdir().expect("tempdir");
+        let mut cache = RepoCache::new(RepoCacheDir::from(cache_dir.path().to_path_buf()));
+        let mut walker = RepoWalker::new(source(&fixture, ""), &mut cache);
+        assert!(matches!(
+            walker.collect_files(&tree, &branch("main")),
+            Err(CollectError::Ignore(_))
+        ));
+    }
+
+    #[test]
+    fn malformed_gitmodules_fails_the_walk() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let root = fixture.tree(&[(
+            Mode::Blob,
+            ".gitmodules",
+            fixture.blob(b"[submodule \"x\"\n"),
+        )]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        let cache_dir = tempfile::tempdir().expect("tempdir");
+        let mut cache = RepoCache::new(RepoCacheDir::from(cache_dir.path().to_path_buf()));
+        let mut walker = RepoWalker::new(source(&fixture, ""), &mut cache);
+        assert!(matches!(
+            walker.collect_files(&tree, &branch("main")),
+            Err(CollectError::Modules(_))
+        ));
+    }
+
+    #[test]
+    fn follows_declared_submodules_through_the_cache() {
+        let cache = tempfile::tempdir().expect("tempdir");
+        let inner = Fixture::init(&cache.path().join("example.com/inner.git"));
+        let inner_commit = inner.commit(
+            inner.tree(&[(Mode::Blob, "inner.txt", inner.blob(b"inner"))]),
+            1,
+            0,
+        );
+        let lib = Fixture::init(&cache.path().join("example.com/lib.git"));
+        let lib_commit = lib.commit(
+            lib.tree(&[
+                (
+                    Mode::Blob,
+                    ".gitmodules",
+                    lib.blob(b"[submodule \"inner\"]\n\tpath = nested\n\turl = ../inner.git\n"),
+                ),
+                (Mode::Blob, "lib.txt", lib.blob(b"lib")),
+                (Mode::Commit, "nested", inner_commit),
+            ]),
+            1,
+            0,
+        );
+        let temp = tempfile::tempdir().expect("tempdir");
+        let superproject = Fixture::init(temp.path());
+        let root = superproject.tree(&[
+            (
+                Mode::Blob,
+                ".gitmodules",
+                superproject.blob(b"[submodule \"lib\"]\n\tpath = deps/lib\n\turl = ../lib.git\n"),
+            ),
+            (Mode::Blob, "a.txt", superproject.blob(b"a")),
+            (
+                Mode::Tree,
+                "deps",
+                superproject.tree(&[(Mode::Commit, "lib", lib_commit)]),
+            ),
+        ]);
+        let (files, versions) = collect(
+            source(&superproject, "https://example.com/super"),
+            cache.path(),
+            &[(root, "main")],
+        );
+        assert_eq!(
+            files,
+            strings(&[
+                (".gitmodules", &["main"]),
+                ("a.txt", &["main"]),
+                ("deps/lib/.gitmodules", &["main"]),
+                ("deps/lib/lib.txt", &["main"]),
+                ("deps/lib/nested/inner.txt", &["main"]),
+            ])
+        );
+        assert_eq!(
+            versions,
+            BTreeMap::from([
+                (tree_path("deps/lib"), lib_commit),
+                (tree_path("deps/lib/nested"), inner_commit),
+            ])
+        );
+    }
+
+    #[test]
+    fn submodule_files_keep_their_sub_repository_path() {
+        let cache = tempfile::tempdir().expect("tempdir");
+        let lib = Fixture::init(&cache.path().join("example.com/lib.git"));
+        let lib_commit = lib.commit(lib.tree(&[(Mode::Blob, "lib.txt", lib.blob(b"lib"))]), 1, 0);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let superproject = Fixture::init(temp.path());
+        let root = superproject.tree(&[
+            (
+                Mode::Blob,
+                ".gitmodules",
+                superproject
+                    .blob(b"[submodule \"lib\"]\n\tpath = lib\n\turl = https://example.com/lib\n"),
+            ),
+            (Mode::Commit, "lib", lib_commit),
+        ]);
+        let repo = superproject.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        let mut repo_cache = RepoCache::new(RepoCacheDir::from(cache.path().to_path_buf()));
+        let mut walker = RepoWalker::new(
+            source(&superproject, "https://example.com/super"),
+            &mut repo_cache,
+        );
+        walker
+            .collect_files(&tree, &branch("main"))
+            .expect("collect files");
+        let mut keys: Vec<(String, String)> = walker
+            .into_files()
+            .into_keys()
+            .map(|key| (key.sub_repo_path.to_string(), key.path.to_string()))
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                (String::new(), ".gitmodules".to_owned()),
+                ("lib".to_owned(), "lib.txt".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn submodule_without_base_url_is_skipped() {
+        let cache = tempfile::tempdir().expect("tempdir");
+        let lib = Fixture::init(&cache.path().join("example.com/lib.git"));
+        let lib_commit = lib.commit(lib.tree(&[(Mode::Blob, "lib.txt", lib.blob(b"lib"))]), 1, 0);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let superproject = Fixture::init(temp.path());
+        let root = superproject.tree(&[
+            (
+                Mode::Blob,
+                ".gitmodules",
+                superproject
+                    .blob(b"[submodule \"lib\"]\n\tpath = lib\n\turl = https://example.com/lib\n"),
+            ),
+            (Mode::Commit, "lib", lib_commit),
+        ]);
+        let (files, versions) = collect(source(&superproject, ""), cache.path(), &[(root, "main")]);
+        assert_eq!(files, strings(&[(".gitmodules", &["main"])]));
+        assert!(versions.is_empty());
+    }
+
+    #[test]
+    fn undeclared_or_uncached_submodules_are_skipped() {
+        let cache = tempfile::tempdir().expect("tempdir");
+        let temp = tempfile::tempdir().expect("tempdir");
+        let superproject = Fixture::init(temp.path());
+        let missing = ObjectId::from_bytes_or_panic(&MISSING);
+        let root = superproject.tree(&[
+            (
+                Mode::Blob,
+                ".gitmodules",
+                superproject.blob(b"[submodule \"a\"]\n\tpath = uncached\n\turl = ../absent.git\n"),
+            ),
+            (Mode::Blob, "a.txt", superproject.blob(b"a")),
+            (Mode::Commit, "uncached", missing),
+            (Mode::Commit, "undeclared", missing),
+        ]);
+        let (files, versions) = collect(
+            source(&superproject, "https://example.com/super"),
+            cache.path(),
+            &[(root, "main")],
+        );
+        assert_eq!(
+            files,
+            strings(&[(".gitmodules", &["main"]), ("a.txt", &["main"])])
+        );
+        assert!(versions.is_empty());
+    }
+
+    #[test]
+    fn submodule_commit_missing_from_the_clone_is_skipped() {
+        let cache = tempfile::tempdir().expect("tempdir");
+        Fixture::init(&cache.path().join("example.com/lib.git"));
+        let temp = tempfile::tempdir().expect("tempdir");
+        let superproject = Fixture::init(temp.path());
+        let root = superproject.tree(&[
+            (
+                Mode::Blob,
+                ".gitmodules",
+                superproject.blob(b"[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n"),
+            ),
+            (Mode::Commit, "lib", ObjectId::from_bytes_or_panic(&MISSING)),
+        ]);
+        let (_, versions) = collect(
+            source(&superproject, "https://example.com/super"),
+            cache.path(),
+            &[(root, "main")],
+        );
+        assert!(versions.is_empty());
+    }
+
+    #[test]
+    fn submodule_map_carries_over_to_a_tree_without_gitmodules() {
+        let cache = tempfile::tempdir().expect("tempdir");
+        let lib = Fixture::init(&cache.path().join("example.com/lib.git"));
+        let lib_commit = lib.commit(lib.tree(&[(Mode::Blob, "lib.txt", lib.blob(b"lib"))]), 1, 0);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let superproject = Fixture::init(temp.path());
+        let with_modules = superproject.tree(&[
+            (
+                Mode::Blob,
+                ".gitmodules",
+                superproject.blob(b"[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n"),
+            ),
+            (Mode::Commit, "lib", lib_commit),
+        ]);
+        let without_modules = superproject.tree(&[(Mode::Commit, "lib", lib_commit)]);
+        let (files, versions) = collect(
+            source(&superproject, "https://example.com/super"),
+            cache.path(),
+            &[(with_modules, "main"), (without_modules, "dev")],
+        );
+        assert_eq!(versions, BTreeMap::from([(tree_path("lib"), lib_commit)]));
+        assert_eq!(
+            files.into_iter().map(|(path, _)| path).collect::<Vec<_>>(),
+            vec![".gitmodules".to_owned(), "lib/lib.txt".to_owned()]
+        );
+    }
+}

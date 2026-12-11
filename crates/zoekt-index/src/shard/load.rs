@@ -340,3 +340,264 @@ impl Shard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::path::Path;
+
+    use crate::document::{Document, DocumentContent, Indexability, ShardDocument, SkipReason};
+    use crate::file_match::FileName;
+    use crate::go_vec::GoVec;
+    use crate::metadata::ShardId;
+    use crate::repository::{BranchName, CommitId, RepoName, Repository, RepositoryBranch};
+    use crate::shard::data::DocLiveness;
+    use crate::shard::json::RepositoryJson;
+    use crate::shard::shard_builder::ShardBuilder;
+    use crate::time::Timestamp;
+
+    fn repository() -> Repository {
+        Repository {
+            name: RepoName("repo".to_owned()),
+            branches: ["main", "dev"]
+                .into_iter()
+                .map(|name| RepositoryBranch {
+                    name: BranchName(name.to_owned()),
+                    version: CommitId("c0ffee".to_owned()),
+                })
+                .collect::<GoVec<_>>(),
+            ..Repository::default()
+        }
+    }
+
+    /// Writes a shard of (name, content, branches, indexability) documents.
+    fn write_shard(dir: &Path, documents: &[(&str, &[u8], &[&str], Indexability)]) -> PathBuf {
+        let mut builder =
+            ShardBuilder::new(repository(), Timestamp::default(), ShardId("id".to_owned()))
+                .expect("valid repository");
+        for (name, content, branches, indexability) in documents {
+            let document = Document {
+                name: FileName::from(name.as_bytes().to_vec()),
+                sub_repo_path: SubRepoPath::default(),
+                branches: branches
+                    .iter()
+                    .map(|branch| BranchName((*branch).to_owned()))
+                    .collect(),
+                content: DocumentContent::Bytes(content.to_vec()),
+            };
+            builder
+                .add(ShardDocument::classify(document, indexability.clone()))
+                .expect("adds document");
+        }
+        let path = dir.join("repo_v16.00000.zoekt");
+        builder
+            .write(std::fs::File::create(&path).expect("creates shard"))
+            .expect("writes shard");
+        path
+    }
+
+    fn load(path: &Path) -> Result<Shard, LoadError> {
+        Shard::load(IndexFile::open(path)?)
+    }
+
+    fn write_meta(shard: &Path, repository: serde_json::Value) {
+        let mut meta = shard.as_os_str().to_owned();
+        meta.push(".meta");
+        std::fs::write(PathBuf::from(meta), repository.to_string()).expect("writes meta");
+    }
+
+    #[test]
+    fn computes_repository_statistics() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(
+            dir.path(),
+            &[
+                ("a.go", b"x\ny\n", &["main", "dev"], Indexability::Indexable),
+                ("b.go", b"z\n", &["main"], Indexability::Indexable),
+                ("c.go", b"w\n", &["dev"], Indexability::Indexable),
+            ],
+        );
+        let shard = load(&path).expect("loads");
+        let stats = &shard.repos()[0].list_entry().stats;
+        assert_eq!(stats.documents, 3);
+        assert_eq!(stats.shards, 1);
+        assert_eq!(stats.file_content_bytes, 8);
+        assert_eq!(stats.content_bytes, 8 + 12);
+        assert_eq!(stats.new_lines_count, 4);
+        assert_eq!(stats.default_branch_new_lines_count, 3);
+        assert_eq!(stats.other_branches_new_lines_count, 3);
+        assert_eq!(stats.index_bytes, shard.memory_use() as u64);
+    }
+
+    #[test]
+    fn empty_shard_counts_as_one_shard_without_documents() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let shard = load(&write_shard(dir.path(), &[])).expect("loads");
+        assert_eq!(shard.num_docs(), 0);
+        let stats = &shard.repos()[0].list_entry().stats;
+        assert_eq!(stats.shards, 1);
+        assert_eq!(stats.documents, 0);
+        assert_eq!(stats.content_bytes, 0);
+    }
+
+    #[test]
+    fn hides_skipped_file_counts_from_list_entries() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(
+            dir.path(),
+            &[(
+                "x.bin",
+                b"\0\0\0",
+                &["main"],
+                Indexability::Skipped(SkipReason::Binary),
+            )],
+        );
+        let stored = crate::shard::metadata::ShardMetadata::read(&path).expect("reads metadata");
+        assert_eq!(
+            stored
+                .repositories()
+                .next()
+                .expect("one repository")
+                .skipped_files
+                .binary
+                .total,
+            1
+        );
+        let shard = load(&path).expect("loads");
+        assert_eq!(
+            shard.repos()[0].repository().skipped_files,
+            SkippedFiles::default()
+        );
+    }
+
+    #[test]
+    fn meta_sidecar_replaces_the_stored_repository() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(
+            dir.path(),
+            &[("a.go", b"abc\n", &["main"], Indexability::Indexable)],
+        );
+        let mut renamed = repository();
+        renamed.name = RepoName("renamed".to_owned());
+        write_meta(
+            &path,
+            serde_json::to_value(RepositoryJson::from(&renamed)).expect("encodes"),
+        );
+        let shard = load(&path).expect("loads");
+        assert_eq!(
+            shard.repos()[0].repository().name,
+            RepoName("renamed".to_owned())
+        );
+    }
+
+    #[test]
+    fn file_tombstones_remove_documents_by_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(
+            dir.path(),
+            &[
+                ("a.go", b"abc\n", &["main"], Indexability::Indexable),
+                ("b.go", b"def\n", &["main"], Indexability::Indexable),
+            ],
+        );
+        let mut json = serde_json::to_value(RepositoryJson::from(&repository())).expect("encodes");
+        json["FileTombstones"] = serde_json::json!({ "b.go": {} });
+        write_meta(&path, json);
+        let shard = load(&path).expect("loads");
+        assert_eq!(shard.doc_liveness(DocId(0)), DocLiveness::Live);
+        assert_eq!(shard.doc_liveness(DocId(1)), DocLiveness::Tombstoned);
+    }
+
+    #[test]
+    fn malformed_meta_sidecar_fails_to_load() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(
+            dir.path(),
+            &[("a.go", b"abc\n", &["main"], Indexability::Indexable)],
+        );
+        write_meta(&path, serde_json::json!("not a repository"));
+        assert!(matches!(load(&path), Err(LoadError::Json(_))));
+    }
+
+    #[test]
+    fn rejects_a_file_without_a_table_of_contents() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("garbage.zoekt");
+        std::fs::write(&path, b"not a shard at all").expect("writes");
+        assert!(matches!(load(&path), Err(LoadError::Read(_))));
+    }
+
+    #[test]
+    fn rejects_a_truncated_shard() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(
+            dir.path(),
+            &[("a.go", b"abc\n", &["main"], Indexability::Indexable)],
+        );
+        let bytes = std::fs::read(&path).expect("reads");
+        std::fs::write(&path, &bytes[..bytes.len() - 1]).expect("truncates");
+        assert!(load(&path).is_err());
+    }
+
+    #[test]
+    fn verify_requires_one_entry_per_file_name() {
+        let index = |bounds: &[u32]| CompoundIndex {
+            data_start: 0,
+            bounds: bounds.to_vec(),
+        };
+        let two_docs = index(&[0, 1, 2]);
+        let masks = [BranchMask(1), BranchMask(1)];
+        assert!(Shard::verify(&two_docs, &two_docs, &masks, &two_docs, &two_docs).is_ok());
+        assert!(Shard::verify(&index(&[]), &index(&[]), &[], &index(&[]), &index(&[])).is_ok());
+
+        let error = Shard::verify(&two_docs, &index(&[0, 1]), &masks, &two_docs, &two_docs)
+            .expect_err("content boundaries disagree");
+        assert_eq!(
+            error.to_string(),
+            "inconsistent boundaries: got 1, expected 2"
+        );
+        let error = Shard::verify(&two_docs, &two_docs, &masks[..1], &two_docs, &two_docs)
+            .expect_err("branch masks disagree");
+        assert_eq!(
+            error.to_string(),
+            "inconsistent branch masks: got 1, expected 2"
+        );
+        let error = Shard::verify(&index(&[]), &two_docs, &masks, &two_docs, &two_docs)
+            .expect_err("file names missing");
+        assert_eq!(
+            error.to_string(),
+            "inconsistent file names: got 0, expected 2"
+        );
+    }
+
+    #[test]
+    fn displays_version_errors() {
+        use crate::metadata::{FeatureVersion, FormatVersion};
+        assert_eq!(
+            LoadError::UnreadableVersion {
+                found: FormatVersion(15)
+            }
+            .to_string(),
+            "unsupported index format version 15, expected 16 or 17"
+        );
+        assert_eq!(
+            LoadError::FeatureTooOld {
+                found: FeatureVersion(7)
+            }
+            .to_string(),
+            "unsupported index feature version 7, expected at least 8"
+        );
+        assert_eq!(
+            LoadError::ReaderTooOld {
+                required: FeatureVersion(13)
+            }
+            .to_string(),
+            "index requires reader feature version 13 or newer, have 12"
+        );
+        assert_eq!(
+            LoadError::SectionCount { got: 5, want: 24 }.to_string(),
+            "section count mismatch: got 5, expected 24"
+        );
+    }
+}

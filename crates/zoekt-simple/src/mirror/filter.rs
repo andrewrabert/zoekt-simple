@@ -61,3 +61,63 @@ impl Filter {
         Admission::Admitted
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filter(include: &str, exclude: &str) -> Filter {
+        Filter::new(include, exclude).expect("valid patterns")
+    }
+
+    #[test]
+    fn unset_patterns_admit_every_name() {
+        let filter = filter("", "");
+        assert_eq!(filter.include("anything"), Admission::Admitted);
+        assert_eq!(filter.include(""), Admission::Admitted);
+    }
+
+    #[test]
+    fn include_pattern_admits_only_matching_names() {
+        let filter = filter("^acme/", "");
+        assert_eq!(filter.include("acme/widget"), Admission::Admitted);
+        assert_eq!(filter.include("other/acme/widget"), Admission::Rejected);
+    }
+
+    #[test]
+    fn include_pattern_matches_anywhere_unless_anchored() {
+        let filter = filter("wid", "");
+        assert_eq!(filter.include("acme/widget"), Admission::Admitted);
+    }
+
+    #[test]
+    fn exclude_pattern_rejects_matching_names() {
+        let filter = filter("", "-archive$");
+        assert_eq!(filter.include("acme/old-archive"), Admission::Rejected);
+        assert_eq!(filter.include("acme/archive-tool"), Admission::Admitted);
+    }
+
+    #[test]
+    fn exclude_wins_over_include() {
+        let filter = filter("^acme/", "secret");
+        assert_eq!(filter.include("acme/secret-sauce"), Admission::Rejected);
+        assert_eq!(filter.include("acme/public"), Admission::Admitted);
+        assert_eq!(filter.include("other/public"), Admission::Rejected);
+    }
+
+    #[test]
+    fn invalid_include_pattern_is_an_include_error() {
+        assert!(matches!(
+            Filter::new("(unclosed", ""),
+            Err(FilterError::Include(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_exclude_pattern_is_an_exclude_error() {
+        assert!(matches!(
+            Filter::new("ok", "[z-a]"),
+            Err(FilterError::Exclude(_))
+        ));
+    }
+}

@@ -491,3 +491,262 @@ impl Indexer {
         ticker
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::tasks::{TaskId, TaskLookup};
+
+    /// An indexer over a data dir whose one target excludes every
+    /// repository, so nothing is ever built.
+    fn indexer(data: &Path, yaml: &str) -> (Indexer, QueueReceiver) {
+        let config_path = data.join("config.yaml");
+        std::fs::write(&config_path, yaml).unwrap();
+        let config = Config::load(&config_path).unwrap();
+        let data_dir = DataDir::from(data);
+        let targets = config
+            .resolved_indexes()
+            .into_iter()
+            .map(|(name, index)| {
+                IndexTarget::compile(name.clone(), data_dir.index_dir(&name), &index).unwrap()
+            })
+            .collect();
+        let settings = IndexerSettings::resolve(&config, NonZeroUsize::MIN).unwrap();
+        let (queue, requests) = QueueSender::channel();
+        let indexer = Indexer::new(
+            settings,
+            &data_dir,
+            targets,
+            Mirroring::Disabled,
+            queue,
+            TaskTracker::default(),
+        );
+        (indexer, requests)
+    }
+
+    const EXCLUDE_ALL: &str = "indexes:\n  main:\n    exclude: ['.*']\n";
+
+    fn status(indexer: &Indexer, task: &TaskId) -> TaskStatus {
+        match indexer.tasks.get(task) {
+            TaskLookup::Found(task) => task.status,
+            TaskLookup::Unknown => panic!("unknown task"),
+        }
+    }
+
+    fn age(path: &Path, by: Duration) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - by).unwrap();
+    }
+
+    #[test]
+    fn lays_out_repos_and_logs_under_the_data_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), EXCLUDE_ALL);
+        assert_eq!(indexer.repos_dir.as_path(), temp.path().join("repos"));
+        assert_eq!(indexer.log_dir, temp.path().join("log"));
+        assert_eq!(indexer.targets.len(), 1);
+    }
+
+    #[test]
+    fn removes_leftover_temporary_files_from_index_dirs() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), EXCLUDE_ALL);
+        let index_dir = temp.path().join("index/main");
+        std::fs::create_dir_all(index_dir.join("empty.tmp")).unwrap();
+        std::fs::create_dir_all(index_dir.join("full.tmp")).unwrap();
+        std::fs::write(index_dir.join("full.tmp/keep"), "x").unwrap();
+        std::fs::write(index_dir.join("shard_v16.00000.zoekt.tmp"), "x").unwrap();
+        std::fs::write(index_dir.join("shard_v16.00000.zoekt"), "x").unwrap();
+        std::fs::write(index_dir.join("notes.tmpx"), "x").unwrap();
+
+        indexer.remove_temp_files();
+
+        let mut left: Vec<String> = std::fs::read_dir(&index_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["full.tmp", "notes.tmpx", "shard_v16.00000.zoekt"]);
+    }
+
+    #[test]
+    fn missing_index_dirs_are_skipped_when_cleaning() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), EXCLUDE_ALL);
+        indexer.remove_temp_files();
+        indexer.delete_orphans(&indexer.targets[0]);
+        assert!(!temp.path().join("index").exists());
+    }
+
+    #[test]
+    fn unreadable_shards_are_left_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), EXCLUDE_ALL);
+        let index_dir = temp.path().join("index/main");
+        std::fs::create_dir_all(&index_dir).unwrap();
+        let shard = index_dir.join("broken_v16.00000.zoekt");
+        std::fs::write(&shard, "not a shard").unwrap();
+        indexer.delete_orphans(&indexer.targets[0]);
+        assert!(shard.exists());
+    }
+
+    #[test]
+    fn deletes_logs_older_than_the_max_log_age() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), "max_log_age: 24h\n");
+        let log_dir = temp.path().join("log");
+        std::fs::create_dir_all(log_dir.join("old-dir")).unwrap();
+        std::fs::write(log_dir.join("old.log"), "x").unwrap();
+        std::fs::write(log_dir.join("new.log"), "x").unwrap();
+        age(
+            &log_dir.join("old.log"),
+            Duration::from_secs(2 * 24 * 60 * 60),
+        );
+        let dir = std::fs::File::open(log_dir.join("old-dir")).unwrap();
+        dir.set_modified(SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60))
+            .unwrap();
+
+        indexer.delete_logs();
+
+        let mut left: Vec<String> = std::fs::read_dir(&log_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["new.log"]);
+    }
+
+    #[test]
+    fn a_negative_max_log_age_deletes_every_log() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), "max_log_age: -1h\n");
+        let log_dir = temp.path().join("log");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        std::fs::write(log_dir.join("fresh.log"), "x").unwrap();
+        indexer.delete_logs();
+        assert_eq!(std::fs::read_dir(&log_dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_missing_log_dir_is_ignored() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), "");
+        indexer.delete_logs();
+        assert!(!temp.path().join("log").exists());
+    }
+
+    #[test]
+    #[should_panic(expected = "non-positive interval for NewTicker")]
+    fn a_zero_interval_ticker_panics_as_in_go() {
+        Indexer::ticker(NanoDuration(0));
+    }
+
+    #[tokio::test]
+    async fn a_ticker_first_ticks_one_period_from_now() {
+        let start = Instant::now();
+        let mut ticker = Indexer::ticker(NanoDuration(20_000_000));
+        let tick = ticker.tick().await;
+        assert!(tick >= start + Duration::from_millis(20));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reindexing_an_existing_repository_completes_the_task() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), EXCLUDE_ALL);
+        let dir = temp.path().join("repos/h/o/r.git");
+        std::fs::create_dir_all(&dir).unwrap();
+        let repo = RepoPath::from("h/o/r".to_owned());
+        let task = indexer.tasks.create(repo.clone());
+        indexer
+            .process(Request::Reindex {
+                repo,
+                dir: zoekt_git::GitDir::from(dir),
+                task: task.clone(),
+            })
+            .await;
+        assert_eq!(status(&indexer, &task), TaskStatus::Completed);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refresh_cleans_temporary_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), EXCLUDE_ALL);
+        let index_dir = temp.path().join("index/main");
+        std::fs::create_dir_all(&index_dir).unwrap();
+        std::fs::write(index_dir.join("x.tmp"), "x").unwrap();
+        indexer
+            .process(Request::Refresh(zoekt_git::GitDir::from(
+                temp.path().join("repos/h/o/r.git"),
+            )))
+            .await;
+        assert!(!index_dir.join("x.tmp").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reindexing_a_missing_repository_with_an_invalid_path_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), EXCLUDE_ALL);
+        let repo = RepoPath::from("just-a-name".to_owned());
+        let task = indexer.tasks.create(repo.clone());
+        indexer
+            .process(Request::Reindex {
+                dir: indexer.repos_dir.bare_dir(&repo),
+                repo,
+                task: task.clone(),
+            })
+            .await;
+        assert_eq!(
+            status(&indexer, &task),
+            TaskStatus::Failed(
+                "invalid repository path \"just-a-name\", expected host/owner/name".to_owned()
+            )
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reindexing_a_missing_repository_without_mirrors_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, _requests) = indexer(temp.path(), EXCLUDE_ALL);
+        let repo = RepoPath::from("github.com/o/r".to_owned());
+        let task = indexer.tasks.create(repo.clone());
+        indexer
+            .process(Request::Reindex {
+                dir: indexer.repos_dir.bare_dir(&repo),
+                repo,
+                task: task.clone(),
+            })
+            .await;
+        assert_eq!(
+            status(&indexer, &task),
+            TaskStatus::Failed("no mirror config found for \"github.com/o/r\"".to_owned())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_stops_the_index_loop() {
+        let temp = tempfile::tempdir().unwrap();
+        let (indexer, requests) = indexer(temp.path(), EXCLUDE_ALL);
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
+        indexer.index_pending(requests, &shutdown).await;
+    }
+
+    #[test]
+    fn index_errors_describe_the_failure() {
+        let timeout = IndexRepoError::Timeout {
+            timeout: NanoDuration(3_600_000_000_000),
+            dir: zoekt_git::GitDir::from(PathBuf::from("/data/repos/h/o/r.git")),
+        };
+        assert_eq!(
+            timeout.to_string(),
+            "indexing /data/repos/h/o/r.git timed out after 1h0m0s"
+        );
+        assert_eq!(
+            IndexRepoError::Panic("boom".to_owned()).to_string(),
+            "indexer panicked: boom"
+        );
+    }
+}

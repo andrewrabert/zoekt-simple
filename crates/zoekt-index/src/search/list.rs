@@ -94,3 +94,73 @@ impl Selection {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::set::ShardSet;
+    use crate::search::set::tests::{alpha_and_beta, loaded, repository, shard_file};
+    use zoekt_query::Q;
+
+    #[test]
+    fn repository_spanning_shards_is_listed_once_with_summed_stats() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let set = ShardSet::new();
+        set.load(vec![
+            shard_file(first.path(), repository("alpha", 1), &[("a", "foo\n")]),
+            shard_file(
+                second.path(),
+                repository("alpha", 1),
+                &[("b", "x\n"), ("c", "y\n")],
+            ),
+        ]);
+        let list = loaded(&set)
+            .select(Q::Const(zoekt_query::Const::MatchAll))
+            .list(&SearchContext::background(), &ListOptions::default())
+            .unwrap();
+        let ListedRepos::Entries(entries) = &list.repos else {
+            panic!("expected repository entries");
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].stats.shards, 2);
+        assert_eq!(entries[0].stats.documents, 3);
+        assert_eq!(list.stats.repos, 1);
+        assert_eq!(list.stats.shards, 2);
+        assert_eq!(list.stats.documents, 3);
+    }
+
+    #[test]
+    fn minimal_map_keeps_one_entry_per_repository_id() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let set = ShardSet::new();
+        set.load(vec![
+            shard_file(first.path(), repository("alpha", 1), &[("a", "foo\n")]),
+            shard_file(second.path(), repository("alpha", 1), &[("b", "foo\n")]),
+        ]);
+        let list = loaded(&set)
+            .select(Q::Const(zoekt_query::Const::MatchAll))
+            .list(&SearchContext::background(), &ListOptions::from(2))
+            .unwrap();
+        let ListedReposMap::Entries(map) = &list.repos_map else {
+            panic!("expected a repository map");
+        };
+        assert_eq!(map.0.len(), 1);
+        assert_eq!(list.stats.repos, 1);
+    }
+
+    #[test]
+    fn empty_selection_lists_empty_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = alpha_and_beta(dir.path());
+        let list = loaded(&set)
+            .select("repo:gamma".parse().unwrap())
+            .list(&SearchContext::background(), &ListOptions::default())
+            .unwrap();
+        assert!(matches!(&list.repos, ListedRepos::Entries(entries) if entries.is_empty()));
+        assert!(matches!(&list.repos_map, ListedReposMap::Entries(map) if map.0.is_empty()));
+        assert_eq!(list.stats.repos, 0);
+        assert_eq!(list.crashes, 0);
+    }
+}

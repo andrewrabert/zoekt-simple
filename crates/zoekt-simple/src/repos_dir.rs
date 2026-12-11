@@ -133,3 +133,118 @@ impl std::fmt::Display for RepoPath {
         f.write_str(&self.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repos_dir(dir: &str) -> ReposDir {
+        ReposDir::from(std::iter::once(dir).collect::<CleanPath>())
+    }
+
+    fn repo_path(base: &str, dir: &str) -> String {
+        repos_dir(base)
+            .repo_path(&zoekt_git::GitDir::from(PathBuf::from(dir)))
+            .as_str()
+            .to_owned()
+    }
+
+    #[test]
+    fn bare_dir_appends_dot_git_under_the_repos_dir() {
+        let dir =
+            repos_dir("/data/repos").bare_dir(&RepoPath::from("github.com/org/repo".to_owned()));
+        assert_eq!(
+            dir.as_path(),
+            Path::new("/data/repos/github.com/org/repo.git")
+        );
+    }
+
+    #[test]
+    fn bare_dir_cleans_the_repository_path() {
+        let dir = repos_dir("/data/repos").bare_dir(&RepoPath::from("a//b/../c".to_owned()));
+        assert_eq!(dir.as_path(), Path::new("/data/repos/a/c.git"));
+        let escaped = repos_dir("/data/repos").bare_dir(&RepoPath::from("../../etc/x".to_owned()));
+        assert_eq!(escaped.as_path(), Path::new("/etc/x.git"));
+    }
+
+    #[test]
+    fn repo_path_is_relative_to_the_repos_dir_without_dot_git() {
+        assert_eq!(
+            repo_path("/data/repos", "/data/repos/github.com/o/r.git"),
+            "github.com/o/r"
+        );
+        assert_eq!(
+            repo_path("/data/repos", "/data/repos/github.com/o/r.git/"),
+            "github.com/o/r"
+        );
+        assert_eq!(
+            repo_path("/data/repos", "/data/repos/h/o/plain"),
+            "h/o/plain"
+        );
+        assert_eq!(repo_path("repos", "repos/./h/o/r.git"), "h/o/r");
+    }
+
+    #[test]
+    fn repo_path_of_the_repos_dir_itself_is_dot() {
+        assert_eq!(repo_path("/data/repos", "/data/repos"), ".");
+        assert_eq!(repo_path("/data/repos", "/data/repos/"), ".");
+    }
+
+    #[test]
+    fn repo_path_outside_the_repos_dir_climbs_with_dot_dot() {
+        assert_eq!(repo_path("/data/repos", "/data/other/x.git"), "../other/x");
+        assert_eq!(repo_path("/a/b", "/"), "../..");
+        assert_eq!(
+            repo_path("/data/repos", "/data/repos-old/x.git"),
+            "../repos-old/x"
+        );
+    }
+
+    #[test]
+    fn repo_path_from_a_dot_repos_dir_is_the_cleaned_dir() {
+        assert_eq!(repo_path(".", "h/o/r.git"), "h/o/r");
+    }
+
+    #[test]
+    fn repo_path_is_empty_when_go_rel_fails() {
+        // Mixing absolute and relative paths.
+        assert_eq!(repo_path("/data/repos", "h/o/r.git"), "");
+        assert_eq!(repo_path("repos", "/data/repos/h/o/r.git"), "");
+        // A base that climbs out of the working directory.
+        assert_eq!(repo_path("../repos", "x.git"), "");
+    }
+
+    #[test]
+    fn splits_host_owner_and_name() {
+        let repo = RepoPath::from("github.com/org/repo".to_owned());
+        assert_eq!(repo.owner_and_name().unwrap(), ("org", "repo"));
+        let nested = RepoPath::from("gitlab.com/group/sub/repo".to_owned());
+        assert_eq!(nested.owner_and_name().unwrap(), ("group", "sub/repo"));
+        let empty_parts = RepoPath::from("h//".to_owned());
+        assert_eq!(empty_parts.owner_and_name().unwrap(), ("", ""));
+    }
+
+    #[test]
+    fn a_path_without_owner_and_name_is_invalid() {
+        for path in ["", "github.com", "github.com/org"] {
+            let err = RepoPath::from(path.to_owned())
+                .owner_and_name()
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("invalid repository path {path:?}, expected host/owner/name")
+            );
+        }
+    }
+
+    #[test]
+    fn converts_to_the_repo_cache_dir_and_displays_its_path() {
+        let dir = repos_dir("/data/repos");
+        assert_eq!(dir.as_path(), Path::new("/data/repos"));
+        assert_eq!(
+            zoekt_git::RepoCacheDir::from(&dir),
+            zoekt_git::RepoCacheDir::from(PathBuf::from("/data/repos"))
+        );
+        assert_eq!(RepoPath::from("h/o/r".to_owned()).to_string(), "h/o/r");
+    }
+}

@@ -171,3 +171,105 @@ impl Display for RawConfig {
         write!(f, "rawConfig:{label}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_id_round_trips_through_u32() {
+        assert_eq!(u32::from(RepoId::from(42)), 42);
+        assert_eq!(RepoId::default(), RepoId::from(0));
+    }
+
+    #[test]
+    fn repo_ids_report_membership_and_count() {
+        let ids: RepoIds = [1, 5, 5, 9].into_iter().map(RepoId::from).collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids.contains(RepoId::from(5)), Membership::Member);
+        assert_eq!(ids.contains(RepoId::from(2)), Membership::NonMember);
+    }
+
+    #[test]
+    fn displays_repo_ids_count_when_more_than_one() {
+        let ids: RepoIds = [1, 2, 3].into_iter().map(RepoId::from).collect();
+        assert_eq!(ids.to_string(), "(repoids count:3)");
+    }
+
+    #[test]
+    fn displays_single_or_no_repo_id_as_bitmap() {
+        let one: RepoIds = [RepoId::from(17)].into_iter().collect();
+        assert_eq!(one.to_string(), "(repoids repoid={17})");
+        let none: RepoIds = std::iter::empty().collect();
+        assert_eq!(none.to_string(), "(repoids repoid={})");
+    }
+
+    #[test]
+    fn repo_set_reports_membership_and_count() {
+        let set: RepoSet = ["a".to_owned(), "b".to_owned()].into_iter().collect();
+        assert_eq!(set.len(), 2);
+        assert_eq!(set.contains("a"), Membership::Member);
+        assert_eq!(set.contains("c"), Membership::NonMember);
+        assert_eq!(RepoSet::default().len(), 0);
+    }
+
+    #[test]
+    fn displays_small_repo_set_sorted() {
+        let set: RepoSet = ["zeta", "alpha", "mid"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(set.to_string(), "(reposet alpha mid zeta)");
+    }
+
+    #[test]
+    fn displays_large_repo_set_by_size() {
+        let set: RepoSet = (0..6).map(|i| format!("r{i}")).collect();
+        assert_eq!(set.to_string(), "(reposet size=6)");
+        let five: RepoSet = (0..5).map(|i| format!("r{i}")).collect();
+        assert_eq!(five.to_string(), "(reposet r0 r1 r2 r3 r4)");
+    }
+
+    #[test]
+    fn raw_config_masks_are_distinct_go_bits() {
+        let masks = [
+            RawConfig::OnlyPublic,
+            RawConfig::OnlyPrivate,
+            RawConfig::OnlyForks,
+            RawConfig::NoForks,
+            RawConfig::OnlyArchived,
+            RawConfig::NoArchived,
+        ]
+        .map(RawConfig::mask);
+        assert_eq!(masks, [1, 2, 4, 8, 16, 32]);
+    }
+
+    #[test]
+    fn displays_raw_config_with_go_names() {
+        assert_eq!(RawConfig::OnlyPublic.to_string(), "rawConfig:RcOnlyPublic");
+        assert_eq!(
+            RawConfig::OnlyPrivate.to_string(),
+            "rawConfig:RcOnlyPrivate"
+        );
+        assert_eq!(RawConfig::OnlyForks.to_string(), "rawConfig:RcOnlyForks");
+        assert_eq!(RawConfig::NoForks.to_string(), "rawConfig:RcNoForks");
+        assert_eq!(
+            RawConfig::OnlyArchived.to_string(),
+            "rawConfig:RcOnlyArchived"
+        );
+        assert_eq!(RawConfig::NoArchived.to_string(), "rawConfig:RcNoArchived");
+    }
+
+    #[test]
+    fn displays_repo_and_meta_with_source_regex() {
+        let repo = Repo {
+            regex: "^github\\.com/".parse().unwrap(),
+        };
+        assert_eq!(repo.to_string(), r"repo:^github\.com/");
+        let meta = Meta {
+            field: "owner".to_owned(),
+            value: "ali.e".parse().unwrap(),
+        };
+        assert_eq!(meta.to_string(), "meta.owner:ali.e");
+    }
+}

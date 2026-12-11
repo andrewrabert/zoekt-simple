@@ -58,3 +58,33 @@ impl<T> IntoIterator for GoVec<T> {
         self.0.into_iter()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_is_empty() {
+        let items: GoVec<u8> = GoVec::default();
+        assert!(items.is_empty());
+        assert_eq!(items, GoVec(Vec::new()));
+    }
+
+    #[test]
+    fn derefs_to_the_inner_vec_for_reading_and_appending() {
+        let mut items = GoVec::from(vec![1, 2]);
+        items.push(3);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items.0, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn collects_and_iterates_in_order() {
+        let items: GoVec<u32> = (1..=3).collect();
+        assert_eq!(
+            (&items).into_iter().copied().collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(items.into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
+    }
+}

@@ -174,3 +174,60 @@ impl std::str::FromStr for ServerUrl {
         Ok(ServerUrl(url.to_owned()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_server_url_is_missing() {
+        assert_eq!("".parse::<ServerUrl>(), Err(MissingServerUrl));
+        assert_eq!(
+            MissingServerUrl.to_string(),
+            "zoekt URL is required (set -zoekt-url or ZOEKT_URL)"
+        );
+    }
+
+    #[test]
+    fn server_url_keeps_the_text_as_given() {
+        assert_eq!(
+            "http://zoekt:8000/".parse::<ServerUrl>(),
+            Ok(ServerUrl("http://zoekt:8000/".to_owned()))
+        );
+    }
+
+    #[test]
+    fn endpoint_base_drops_every_trailing_slash() {
+        let url: ServerUrl = "http://zoekt:8000///".parse().unwrap();
+        assert_eq!(url.trimmed(), "http://zoekt:8000");
+        let url: ServerUrl = "http://zoekt/index/work".parse().unwrap();
+        assert_eq!(url.trimmed(), "http://zoekt/index/work");
+        let url: ServerUrl = "/".parse().unwrap();
+        assert_eq!(url.trimmed(), "");
+    }
+
+    #[test]
+    fn query_escape_keeps_only_unreserved_characters() {
+        let escaped = utf8_percent_encode("aZ09-_.~ /&=+?#%é", QUERY_ESCAPE).to_string();
+        assert_eq!(escaped, "aZ09-_.~%20%2F%26%3D%2B%3F%23%25%C3%A9");
+    }
+
+    #[test]
+    fn status_errors_show_the_code_and_body() {
+        let err = ClientError::Status {
+            status: 404,
+            body: "file not found\n".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "server returned HTTP 404: file not found\n"
+        );
+    }
+
+    #[test]
+    fn building_a_client_does_not_contact_the_server() {
+        let url: ServerUrl = "http://127.0.0.1:9".parse().unwrap();
+        let client = ServerClient::new(url.clone(), TlsVerification::Skip);
+        assert_eq!(client.base, url);
+    }
+}

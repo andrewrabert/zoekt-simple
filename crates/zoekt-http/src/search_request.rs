@@ -84,3 +84,104 @@ impl SearchRequest {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zoekt_index::{ContextError, IndexDir};
+
+    fn empty_index() -> (tempfile::TempDir, DirectorySearcher) {
+        let dir = tempfile::tempdir().unwrap();
+        let searcher = DirectorySearcher::new(IndexDir::from(dir.path().to_path_buf()));
+        (dir, searcher)
+    }
+
+    fn needle() -> Q {
+        "needle".parse().unwrap()
+    }
+
+    #[test]
+    fn small_corpus_gets_virtually_unlimited_matches() {
+        let (_dir, searcher) = empty_index();
+        let mut request = SearchRequest::new(
+            needle(),
+            SearchOptions {
+                max_doc_display_count: DocLimit(50),
+                ..Default::default()
+            },
+        );
+        request
+            .apply_default_limits(&SearchContext::background(), &searcher)
+            .unwrap();
+        assert_eq!(request.opts.shard_max_match_count, MatchLimit(5_000));
+        assert_eq!(request.opts.total_max_match_count, MatchLimit(5_000));
+    }
+
+    #[test]
+    fn limits_are_left_alone_without_a_display_count() {
+        let (_dir, searcher) = empty_index();
+        let mut request = SearchRequest::new(needle(), SearchOptions::default());
+        request
+            .apply_default_limits(&SearchContext::background(), &searcher)
+            .unwrap();
+        assert_eq!(request.opts.shard_max_match_count, MatchLimit(0));
+        assert_eq!(request.opts.total_max_match_count, MatchLimit(0));
+    }
+
+    #[test]
+    fn explicit_shard_limit_is_kept() {
+        let (_dir, searcher) = empty_index();
+        let mut request = SearchRequest::new(
+            needle(),
+            SearchOptions {
+                max_doc_display_count: DocLimit(50),
+                shard_max_match_count: MatchLimit(7),
+                ..Default::default()
+            },
+        );
+        request
+            .apply_default_limits(&SearchContext::background(), &searcher)
+            .unwrap();
+        assert_eq!(request.opts.shard_max_match_count, MatchLimit(7));
+        assert_eq!(request.opts.total_max_match_count, MatchLimit(0));
+    }
+
+    #[test]
+    fn search_over_an_empty_index_finds_nothing() {
+        let (_dir, searcher) = empty_index();
+        let result = SearchRequest::new(needle(), SearchOptions::default())
+            .run(&SearchContext::background(), &searcher)
+            .unwrap();
+        assert!(result.files.is_empty());
+    }
+
+    #[test]
+    fn search_without_wall_time_leaves_the_callers_context_running() {
+        let (_dir, searcher) = empty_index();
+        let ctx = SearchContext::background().with_cancel();
+        SearchRequest::new(needle(), SearchOptions::default())
+            .run(&ctx, &searcher)
+            .unwrap();
+        assert_eq!(ctx.check(), Ok(()));
+    }
+
+    #[test]
+    fn search_in_a_canceled_context_fails() {
+        let (_dir, searcher) = empty_index();
+        let ctx = SearchContext::background().with_cancel();
+        ctx.cancel();
+        let err = SearchRequest::new(
+            needle(),
+            SearchOptions {
+                max_wall_time: NanoDuration(1_000_000_000),
+                ..Default::default()
+            },
+        )
+        .run(&ctx, &searcher)
+        .unwrap_err();
+        assert!(
+            matches!(err, SearchError::Context(ContextError::Canceled)),
+            "{err:?}"
+        );
+    }
+}

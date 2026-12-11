@@ -73,3 +73,55 @@ impl fmt::Display for QueryValues {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_pairs_in_order_and_gets_first_value() {
+        let values = QueryValues::from("b=2&a=1&a=0&c&d=x+y%20z&h=");
+        assert_eq!(values.get("a"), "1");
+        assert_eq!(values.get("b"), "2");
+        assert_eq!(values.get("c"), "");
+        assert_eq!(values.get("d"), "x y z");
+        assert_eq!(values.get("missing"), "");
+    }
+
+    #[test]
+    fn skips_malformed_empty_and_semicolon_pairs() {
+        let values = QueryValues::from("e=%zz&f;g=1&&ok=1");
+        assert_eq!(values, QueryValues(vec![("ok".to_owned(), "1".to_owned())]));
+    }
+
+    #[test]
+    fn encodes_sorted_by_key_keeping_value_order() {
+        let values = QueryValues::from("b=2&a=1&a=0&c&d=x+y%20z&h=");
+        assert_eq!(values.to_string(), "a=1&a=0&b=2&c=&d=x+y+z&h=");
+    }
+
+    #[test]
+    fn encodes_reserved_characters_as_query_components() {
+        let values: QueryValues = [("k&=".to_owned(), "a b+c/".to_owned())]
+            .into_iter()
+            .collect();
+        assert_eq!(values.to_string(), "k%26%3D=a+b%2Bc%2F");
+    }
+
+    #[test]
+    fn empty_query_has_no_values() {
+        assert_eq!(QueryValues::from(""), QueryValues::default());
+        assert_eq!(QueryValues::default().to_string(), "");
+    }
+
+    #[test]
+    fn too_many_parameters_yields_none() {
+        let at_limit = vec!["a=1"; 10_000].join("&");
+        assert_eq!(QueryValues::from(at_limit.as_str()).get("a"), "1");
+        let over_limit = vec!["a=1"; 10_001].join("&");
+        assert_eq!(
+            QueryValues::from(over_limit.as_str()),
+            QueryValues::default()
+        );
+    }
+}

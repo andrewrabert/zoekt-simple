@@ -74,3 +74,55 @@ impl GitCloneArgs {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser as _;
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: GitCloneArgs,
+    }
+
+    #[test]
+    fn parses_destination_names_and_url() {
+        let cli = Cli::try_parse_from([
+            "git-clone",
+            "--dest",
+            "/data/repos/",
+            "--name",
+            "example.com/org/repo",
+            "--dest-name",
+            "example.com/org/repo-mirror",
+            "https://example.com/org/repo.git",
+        ])
+        .unwrap();
+        assert_eq!(cli.args.dest, "/data/repos".parse::<DestDir>().unwrap());
+        assert_eq!(cli.args.name.as_deref(), Some("example.com/org/repo"));
+        assert_eq!(
+            cli.args.dest_name.as_deref(),
+            Some("example.com/org/repo-mirror")
+        );
+        assert_eq!(cli.args.url.to_string(), "https://example.com/org/repo.git");
+    }
+
+    #[test]
+    fn names_are_optional() {
+        let cli = Cli::try_parse_from(["git-clone", "--dest", "d", "https://h/o/r"]).unwrap();
+        assert_eq!(cli.args.name, None);
+        assert_eq!(cli.args.dest_name, None);
+    }
+
+    #[test]
+    fn requires_a_non_empty_destination() {
+        let missing = Cli::try_parse_from(["git-clone", "https://h/o/r"]).unwrap_err();
+        assert_eq!(
+            missing.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        let empty = Cli::try_parse_from(["git-clone", "--dest", "", "https://h/o/r"]).unwrap_err();
+        assert_eq!(empty.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+}

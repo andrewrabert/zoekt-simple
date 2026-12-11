@@ -96,3 +96,139 @@ impl QueueReceiver {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refresh(name: &str) -> Request {
+        Request::Refresh(zoekt_git::GitDir::from(std::path::PathBuf::from(name)))
+    }
+
+    #[tokio::test]
+    async fn high_priority_requests_are_dequeued_first() {
+        let (sender, mut receiver) = QueueSender::channel();
+        let shutdown = CancellationToken::new();
+        sender.push_low(refresh("low-1"));
+        sender.push_low(refresh("low-2"));
+        sender.push_high(refresh("high")).unwrap();
+        assert_eq!(
+            receiver.next(&shutdown).await,
+            Dequeued::Request(refresh("high"))
+        );
+        assert_eq!(
+            receiver.next(&shutdown).await,
+            Dequeued::Request(refresh("low-1"))
+        );
+        assert_eq!(
+            receiver.next(&shutdown).await,
+            Dequeued::Request(refresh("low-2"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reindex_request_carries_its_repo_and_task() {
+        let (sender, mut receiver) = QueueSender::channel();
+        let request = Request::Reindex {
+            repo: RepoPath::from("h/o/r".to_owned()),
+            dir: zoekt_git::GitDir::from(std::path::PathBuf::from("/data/repos/h/o/r.git")),
+            task: TaskId::from("task-1".to_owned()),
+        };
+        sender.push_high(request.clone()).unwrap();
+        assert_eq!(
+            receiver.next(&CancellationToken::new()).await,
+            Dequeued::Request(request)
+        );
+    }
+
+    #[test]
+    fn a_full_high_priority_queue_rejects_requests() {
+        let (sender, _receiver) = QueueSender::channel();
+        for n in 0..HIGH_CAPACITY {
+            sender.push_high(refresh(&format!("r{n}"))).unwrap();
+        }
+        assert_eq!(sender.push_high(refresh("overflow")), Err(QueueFull));
+        assert_eq!(QueueFull.to_string(), "index queue full");
+    }
+
+    #[test]
+    fn a_closed_queue_rejects_high_priority_requests() {
+        let (sender, receiver) = QueueSender::channel();
+        drop(receiver);
+        assert_eq!(sender.push_high(refresh("r")), Err(QueueFull));
+        // Low-priority requests are dropped silently.
+        sender.push_low(refresh("r"));
+    }
+
+    #[tokio::test]
+    async fn a_full_low_priority_queue_drops_requests_silently() {
+        let (sender, mut receiver) = QueueSender::channel();
+        for n in 0..=LOW_CAPACITY {
+            sender.push_low(refresh(&format!("r{n}")));
+        }
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
+        let mut received = Vec::new();
+        while let Dequeued::Request(request) = receiver.next(&shutdown).await {
+            received.push(request);
+        }
+        assert_eq!(received.len(), LOW_CAPACITY);
+        assert_eq!(received.first(), Some(&refresh("r0")));
+        assert_eq!(
+            received.last(),
+            Some(&refresh(&format!("r{}", LOW_CAPACITY - 1)))
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_ends_a_wait_on_empty_queues() {
+        let (_sender, mut receiver) = QueueSender::channel();
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
+        assert_eq!(receiver.next(&shutdown).await, Dequeued::Shutdown);
+    }
+
+    #[tokio::test]
+    async fn waiting_requests_win_over_shutdown() {
+        let (sender, mut receiver) = QueueSender::channel();
+        sender.push_low(refresh("low"));
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
+        assert_eq!(
+            receiver.next(&shutdown).await,
+            Dequeued::Request(refresh("low"))
+        );
+        assert_eq!(receiver.next(&shutdown).await, Dequeued::Shutdown);
+    }
+
+    #[tokio::test]
+    async fn a_queue_without_senders_waits_for_shutdown() {
+        let (sender, mut receiver) = QueueSender::channel();
+        drop(sender);
+        let shutdown = CancellationToken::new();
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            receiver.next(&shutdown),
+        )
+        .await;
+        assert!(waiting.is_err(), "next returned {waiting:?}");
+        shutdown.cancel();
+        assert_eq!(receiver.next(&shutdown).await, Dequeued::Shutdown);
+    }
+
+    #[tokio::test]
+    async fn a_request_pushed_while_waiting_is_delivered() {
+        let (sender, mut receiver) = QueueSender::channel();
+        let shutdown = CancellationToken::new();
+        let pusher = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            sender.push_low(refresh("late"));
+            sender
+        });
+        assert_eq!(
+            receiver.next(&shutdown).await,
+            Dequeued::Request(refresh("late"))
+        );
+        drop(pusher.await.unwrap());
+    }
+}

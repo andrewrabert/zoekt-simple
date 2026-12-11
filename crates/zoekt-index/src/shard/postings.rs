@@ -179,3 +179,123 @@ impl PostingsBuilder {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(start: u32, end: u32) -> ByteSection {
+        ByteSection {
+            start: crate::position::ByteOffset(start),
+            end: crate::position::ByteOffset(end),
+        }
+    }
+
+    fn written(builder: &PostingsBuilder) -> (Vec<u8>, PostingSections) {
+        let mut writer = ShardWriter::new(Vec::new());
+        let sections = builder.write(&mut writer).expect("writes to memory");
+        (writer.into_inner(), sections)
+    }
+
+    fn bytes(out: &[u8], section: crate::shard::section::SimpleSection) -> &[u8] {
+        &out[section.off as usize..(section.off + section.sz) as usize]
+    }
+
+    #[test]
+    fn ascii_files_keep_the_corpus_plain_ascii() {
+        let mut builder = PostingsBuilder::new();
+        assert_eq!(builder.add(b"abcd", &[]).expect("adds"), []);
+        assert_eq!(builder.encoding(), ContentCharset::PlainAscii);
+        assert_eq!(builder.end_byte(), CorpusOffset(4));
+    }
+
+    #[test]
+    fn non_ascii_runes_make_the_corpus_unicode() {
+        let mut builder = PostingsBuilder::new();
+        builder.add(b"abc", &[]).expect("adds");
+        builder.add("\u{e9}".as_bytes(), &[]).expect("adds");
+        assert_eq!(builder.encoding(), ContentCharset::Unicode);
+        assert_eq!(builder.end_byte(), CorpusOffset(5));
+    }
+
+    #[test]
+    fn converts_byte_sections_to_corpus_rune_sections() {
+        let mut builder = PostingsBuilder::new();
+        let first = "h\u{e9}llo w\u{f6}rld";
+        assert_eq!(
+            builder
+                .add(first.as_bytes(), &[section(0, 1), section(7, 13)])
+                .expect("adds"),
+            [
+                RuneSection {
+                    start: RuneOffset(0),
+                    end: RuneOffset(1)
+                },
+                RuneSection {
+                    start: RuneOffset(6),
+                    end: RuneOffset(11)
+                },
+            ]
+        );
+        // The next file's runes continue after the 11 of the first.
+        assert_eq!(
+            builder.add(b"abc", &[section(0, 3)]).expect("adds"),
+            [RuneSection {
+                start: RuneOffset(11),
+                end: RuneOffset(14)
+            }]
+        );
+    }
+
+    #[test]
+    fn rejects_section_boundaries_inside_a_rune() {
+        let mut builder = PostingsBuilder::new();
+        assert!(matches!(
+            builder.add("\u{e9}x".as_bytes(), &[section(1, 3)]),
+            Err(ShardBuildError::NoRuneForSection(1))
+        ));
+    }
+
+    #[test]
+    fn writes_sorted_ngrams_with_delta_postings() {
+        let mut builder = PostingsBuilder::new();
+        builder.add(b"babab", &[]).expect("adds");
+        builder.add(b"ab", &[]).expect("adds");
+        let (out, sections) = written(&builder);
+
+        let aba = u64::from(Ngram::from(['a', 'b', 'a']));
+        let bab = u64::from(Ngram::from(['b', 'a', 'b']));
+        assert_eq!(
+            bytes(&out, sections.ngram_text),
+            [aba.to_be_bytes(), bab.to_be_bytes()].concat()
+        );
+        // aba at rune 1; bab at runes 0 and 2.
+        assert_eq!(sections.postings.relative_index(), [0, 1, 3]);
+        assert_eq!(bytes(&out, sections.postings.data), [1, 0, 2]);
+        // One rune offset sample, at rune 0.
+        assert_eq!(bytes(&out, sections.rune_offsets), [1, 0]);
+        // Files end at runes 5 and 7.
+        assert_eq!(bytes(&out, sections.end_runes), [2, 5, 2]);
+    }
+
+    #[test]
+    fn samples_byte_offsets_every_hundred_runes() {
+        let mut builder = PostingsBuilder::new();
+        let text = format!("{}{}", "\u{e9}".repeat(150), "x".repeat(60));
+        builder.add(text.as_bytes(), &[]).expect("adds");
+        let (out, sections) = written(&builder);
+        // Runes 0, 100 and 200 start at bytes 0, 200 and 350.
+        assert_eq!(
+            SizedDeltas::decode(bytes(&out, sections.rune_offsets)).expect("decodes"),
+            [0, 200, 350]
+        );
+    }
+
+    #[test]
+    fn empty_corpus_writes_no_ngrams() {
+        let (out, sections) = written(&PostingsBuilder::new());
+        assert_eq!(sections.ngram_text.sz, 0);
+        assert!(sections.postings.offsets.is_empty());
+        assert_eq!(bytes(&out, sections.end_runes), [0]);
+    }
+}

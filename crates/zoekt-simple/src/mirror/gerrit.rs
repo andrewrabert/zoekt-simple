@@ -758,4 +758,354 @@ mod tests {
         assert_eq!(credentials("o", "a,b").cookie(), "o=\"a,b\"");
         assert_eq!(credentials("o", "é\u{7f}x").cookie(), "o=x");
     }
+
+    use crate::test_support::{FakeHost, Reply};
+
+    fn server_info(json: &str) -> GerritServerInfo {
+        serde_json::from_str(json).expect("server info")
+    }
+
+    fn url(text: &str) -> zoekt_index::GoUrl {
+        text.parse().expect("url")
+    }
+
+    fn project(json: &str) -> GerritProject {
+        serde_json::from_str(json).expect("project")
+    }
+
+    #[test]
+    fn repo_name_formats_parse() {
+        assert_eq!("qualified".parse(), Ok(RepoNameFormat::Qualified));
+        assert_eq!("project".parse(), Ok(RepoNameFormat::Project));
+        assert_eq!(
+            "Project".parse::<RepoNameFormat>(),
+            Err("repo-name-format must be one of qualified, project".to_owned())
+        );
+    }
+
+    #[test]
+    fn project_url_prefers_http_and_adds_credentials_when_required() {
+        let info = server_info(
+            r#"{"download":{"schemes":{
+                "http":{"url":"https://review.example.com/${project}","is_auth_required":true},
+                "anonymous http":{"url":"https://review.example.com/anon/${project}"},
+                "ssh":{"url":"ssh://review.example.com:29418/${project}"}
+            }}}"#,
+        );
+        let template = info
+            .project_url(&url("https://bob:pw@review.example.com/"))
+            .expect("template");
+        assert_eq!(template.template, "https://review.example.com/${project}");
+        assert_eq!(
+            template.for_project("team/app").expect("url").to_string(),
+            "https://bob:pw@review.example.com/team/app"
+        );
+    }
+
+    #[test]
+    fn project_url_without_required_auth_is_anonymous() {
+        let info =
+            server_info(r#"{"download":{"schemes":{"http":{"url":"https://r/${project}"}}}}"#);
+        let template = info
+            .project_url(&url("https://bob:pw@r/"))
+            .expect("template");
+        assert_eq!(template.auth, zoekt_index::UrlUser::Anonymous);
+        assert_eq!(
+            template.for_project("x").expect("url").to_string(),
+            "https://r/x"
+        );
+    }
+
+    #[test]
+    fn project_url_falls_back_to_anonymous_http_without_credentials() {
+        let info = server_info(
+            r#"{"download":{"schemes":{"anonymous http":{"url":"https://r/a/${project}","is_auth_required":true}}}}"#,
+        );
+        let template = info
+            .project_url(&url("https://bob:pw@r/"))
+            .expect("template");
+        assert_eq!(template.auth, zoekt_index::UrlUser::Anonymous);
+        assert_eq!(
+            template.for_project("x").expect("url").to_string(),
+            "https://r/a/x"
+        );
+    }
+
+    #[test]
+    fn project_url_needs_a_non_empty_http_scheme() {
+        let info = server_info(
+            r#"{"download":{"schemes":{"ssh":{"url":"ssh://r/${project}"},"http":{"url":""},"anonymous http":{"url":"https://r/${project}"}}}}"#,
+        );
+        match info.project_url(&url("https://r/")) {
+            Err(GerritError::EmptyProjectUrl(schemes)) => {
+                assert_eq!(schemes, ["anonymous http", "http", "ssh"])
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        let none = server_info(r#"{"download":{}}"#);
+        assert!(matches!(
+            none.project_url(&url("https://r/")),
+            Err(GerritError::EmptyProjectUrl(schemes)) if schemes.is_empty()
+        ));
+    }
+
+    #[test]
+    fn clone_url_replaces_only_the_first_placeholder() {
+        let template = ProjectUrlTemplate {
+            template: "https://r/${project}/${project}".to_owned(),
+            auth: zoekt_index::UrlUser::Anonymous,
+        };
+        assert_eq!(
+            template.for_project("p").expect("url").to_string(),
+            "https://r/p/$%7Bproject%7D"
+        );
+        assert_eq!(
+            template.for_project("").expect("url").to_string(),
+            "https://r//$%7Bproject%7D"
+        );
+    }
+
+    #[test]
+    fn clone_url_that_does_not_parse_is_an_error() {
+        let template = ProjectUrlTemplate {
+            template: "${project}".to_owned(),
+            auth: zoekt_index::UrlUser::Anonymous,
+        };
+        assert!(template.for_project("://x").is_err());
+    }
+
+    fn expected(pairs: &[(&'static str, &str)]) -> GitSettings {
+        let mut settings = GitSettings::default();
+        for (key, value) in pairs {
+            settings.set(key, (*value).to_owned());
+        }
+        settings
+    }
+
+    #[test]
+    fn settings_describe_an_active_project_with_a_gitiles_link() {
+        let settings = project(
+            r#"{"id":"team%2Fapp","state":"ACTIVE","web_links":[{"name":"browse","url":"/plugins/gitiles/team/app"}]}"#,
+        )
+        .settings(
+            "review.example.com/team/app",
+            "team/app",
+            &url("https://bob:pw@review.example.com:8443/r/"),
+        );
+        assert_eq!(
+            settings,
+            expected(&[
+                ("zoekt.archived", "0"),
+                ("zoekt.gerrit-host", "https://review.example.com:8443/r/"),
+                ("zoekt.gerrit-project", "team/app"),
+                ("zoekt.name", "review.example.com/team/app"),
+                ("zoekt.public", "1"),
+                (
+                    "zoekt.web-url",
+                    "https://review.example.com:8443/plugins/gitiles/team/app"
+                ),
+                ("zoekt.web-url-type", "gitiles"),
+            ])
+        );
+    }
+
+    #[test]
+    fn settings_mark_read_only_archived_and_hidden_private() {
+        let root = url("https://r/");
+        let read_only = project(r#"{"state":"READ_ONLY"}"#).settings("n", "p", &root);
+        assert_eq!(
+            read_only,
+            expected(&[
+                ("zoekt.archived", "1"),
+                ("zoekt.gerrit-host", "https://r/"),
+                ("zoekt.gerrit-project", "p"),
+                ("zoekt.name", "n"),
+                ("zoekt.public", "1"),
+            ])
+        );
+        let hidden = project(r#"{"state":"HIDDEN"}"#).settings("n", "p", &root);
+        assert_eq!(
+            hidden,
+            expected(&[
+                ("zoekt.archived", "0"),
+                ("zoekt.gerrit-host", "https://r/"),
+                ("zoekt.gerrit-project", "p"),
+                ("zoekt.name", "n"),
+                ("zoekt.public", "0"),
+            ])
+        );
+    }
+
+    #[test]
+    fn settings_take_the_last_web_link() {
+        let settings = project(
+            r#"{"web_links":[{"name":"browse","url":"/g/p"},{"name":"gitweb","url":"https://w/p"}]}"#,
+        )
+        .settings("n", "p", &url("https://r/"));
+        assert_eq!(
+            settings,
+            expected(&[
+                ("zoekt.archived", "0"),
+                ("zoekt.gerrit-host", "https://r/"),
+                ("zoekt.gerrit-project", "p"),
+                ("zoekt.name", "n"),
+                ("zoekt.public", "1"),
+                ("zoekt.web-url", "https://w/p"),
+                ("zoekt.web-url-type", "gitweb"),
+            ])
+        );
+    }
+
+    #[test]
+    fn digest_uses_the_challenge_uri_when_present() {
+        let header = credentials("u", "p")
+            .digest(
+                r#"Digest realm="r", nonce="n", uri="/other", qop="auth""#,
+                "GET",
+                "/a/accounts/self",
+            )
+            .expect("answers");
+        assert_eq!(fields(&header)["uri"], "/other");
+    }
+
+    #[tokio::test]
+    async fn user_without_password_cannot_connect() {
+        match GerritClient::connect(url("https://bob@review.example.com/")).await {
+            Err(GerritError::UserWithoutPassword { url }) => {
+                assert_eq!(url, "https://review.example.com/")
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn anonymous_client_reads_server_info_and_projects_without_the_xssi_guard() {
+        let host = FakeHost::start(vec![
+            (
+                "/r/config/server/info",
+                Reply::ok(
+                    ")]}'\n{\"download\":{\"schemes\":{\"http\":{\"url\":\"https://review.example.com/${project}\"}}}}",
+                ),
+            ),
+            (
+                "/r/projects/?S=0",
+                Reply::ok(")]}'\n{\"a\":{\"state\":\"ACTIVE\"},\"b\":{\"state\":\"READ_ONLY\"}}"),
+            ),
+            ("/r/projects/?S=2", Reply::ok("{}")),
+        ])
+        .await;
+        let client = GerritClient::connect(url(&format!("{}/r", host.base)))
+            .await
+            .expect("connects");
+        assert!(matches!(client.auth, GerritAuth::Anonymous));
+        assert_eq!(client.base, format!("{}/r/", host.base));
+        let template = client.project_url().await.expect("project url");
+        assert_eq!(template.template, "https://review.example.com/${project}");
+        let first = client.list_projects(0).await.expect("projects");
+        let mut names: Vec<&String> = first.keys().collect();
+        names.sort();
+        assert_eq!(names, ["a", "b"]);
+        assert_eq!(first["b"].state, "READ_ONLY");
+        assert!(client.list_projects(2).await.expect("projects").is_empty());
+        assert_eq!(host.header(0, "accept"), "application/json");
+        assert_eq!(host.header(0, "user-agent"), USER_AGENT);
+    }
+
+    #[tokio::test]
+    async fn non_success_status_is_reported_with_the_url() {
+        let host = FakeHost::start(Vec::new()).await;
+        let client = GerritClient::connect(url(&host.base))
+            .await
+            .expect("connects");
+        match client.list_projects(0).await {
+            Err(GerritError::Status { url, status }) => {
+                assert_eq!(url, format!("{}/projects/?S=0", host.base));
+                assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn unparseable_listing_is_a_parse_error() {
+        let host = FakeHost::start(vec![("/projects/?S=0", Reply::ok(")]}'\n[1, 2]"))]).await;
+        let client = GerritClient::connect(url(&host.base))
+            .await
+            .expect("connects");
+        assert!(matches!(
+            client.list_projects(0).await,
+            Err(GerritError::Parse(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn credentials_rejected_by_every_method_fail_authentication() {
+        let unauthorized = Reply {
+            status: 401,
+            headers: vec![("www-authenticate", r#"Basic realm="Gerrit""#.to_owned())],
+            body: String::new(),
+        };
+        let host = FakeHost::start(vec![("/a/accounts/self", unauthorized)]).await;
+        let root = url(&host.base).with_user(zoekt_index::UserInfo::new(
+            "bob".to_owned(),
+            "pw".to_owned(),
+        ));
+        let result = GerritClient::connect(root).await;
+        assert!(
+            matches!(result, Err(GerritError::AuthenticationFailed)),
+            "{result:?}"
+        );
+        // Digest probe (rejected: not digest), basic, then cookie.
+        assert_eq!(host.targets().len(), 3);
+        assert_eq!(host.header(1, "authorization"), "Basic Ym9iOnB3");
+        assert_eq!(host.header(2, "cookie"), "bob=pw");
+    }
+
+    #[tokio::test]
+    async fn authenticated_calls_go_under_a_prefix() {
+        let host = FakeHost::start(vec![
+            ("/a/accounts/self", Reply::ok(")]}'\n{}")),
+            ("/a/projects/?S=0", Reply::ok(")]}'\n{}")),
+        ])
+        .await;
+        let root = url(&host.base).with_user(zoekt_index::UserInfo::new(
+            "bob".to_owned(),
+            "pw".to_owned(),
+        ));
+        let client = GerritClient::connect(root).await.expect("connects");
+        assert!(matches!(client.auth, GerritAuth::Digest(_)));
+        assert!(client.list_projects(0).await.expect("projects").is_empty());
+        assert_eq!(
+            host.targets(),
+            [
+                "/a/accounts/self",
+                "/a/accounts/self",
+                "/a/projects/?S=0",
+                "/a/projects/?S=0"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn unexpected_auth_check_status_ends_the_negotiation() {
+        let host = FakeHost::start(vec![(
+            "/a/accounts/self",
+            Reply {
+                status: 403,
+                headers: Vec::new(),
+                body: String::new(),
+            },
+        )])
+        .await;
+        let root = url(&host.base).with_user(zoekt_index::UserInfo::new(
+            "bob".to_owned(),
+            "pw".to_owned(),
+        ));
+        match GerritClient::connect(root).await {
+            Err(GerritError::Status { status, .. }) => {
+                assert_eq!(status, reqwest::StatusCode::FORBIDDEN)
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }

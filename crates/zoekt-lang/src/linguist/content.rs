@@ -18,3 +18,27 @@ pub(crate) fn heuristic_regex(index: usize) -> &'static Regex {
     HEURISTIC_REGEXES[index]
         .get_or_init(|| Regex::new(HEURISTIC_PATTERNS[index]).expect("valid Linguist pattern"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_heuristic_pattern_compiles() {
+        for index in 0..HEURISTIC_PATTERNS.len() {
+            heuristic_regex(index);
+        }
+    }
+
+    #[test]
+    fn heuristic_regex_is_compiled_once() {
+        assert!(std::ptr::eq(heuristic_regex(0), heuristic_regex(0)));
+    }
+
+    #[test]
+    fn heuristics_exist_for_ambiguous_extensions() {
+        assert!(CONTENT_HEURISTICS.get(".h").is_some());
+        assert!(CONTENT_HEURISTICS.get(".pl").is_some());
+        assert!(CONTENT_HEURISTICS.get(".go").is_none());
+    }
+}

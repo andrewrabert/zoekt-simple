@@ -49,3 +49,73 @@ impl McpInstructions {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_text_wins_over_the_file() {
+        let resolved =
+            McpInstructions::resolve("use r:core", Path::new("/nonexistent/instructions.md"))
+                .unwrap();
+        assert_eq!(
+            resolved,
+            McpInstructions::Extended(ExtraInstructions("use r:core".to_owned()))
+        );
+    }
+
+    #[test]
+    fn no_text_and_no_file_is_the_base_text() {
+        assert_eq!(
+            McpInstructions::resolve("", Path::new("")).unwrap(),
+            McpInstructions::Base
+        );
+    }
+
+    #[test]
+    fn reads_extra_instructions_from_the_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("extra.md");
+        std::fs::write(&path, "Prefer lang:go\n").unwrap();
+        let resolved = McpInstructions::resolve("", &path).unwrap();
+        let McpInstructions::Extended(extra) = resolved else {
+            panic!("expected extended instructions, got {resolved:?}");
+        };
+        assert_eq!(extra.as_str(), "Prefer lang:go\n");
+    }
+
+    #[test]
+    fn an_empty_file_is_the_base_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("empty.md");
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(
+            McpInstructions::resolve("", &path).unwrap(),
+            McpInstructions::Base
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_in_the_file_is_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bin.md");
+        std::fs::write(&path, b"a\xffb").unwrap();
+        assert_eq!(
+            McpInstructions::resolve("", &path).unwrap(),
+            McpInstructions::Extended(ExtraInstructions("a\u{FFFD}b".to_owned()))
+        );
+    }
+
+    #[test]
+    fn an_unreadable_file_names_its_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("missing.md");
+        let err = McpInstructions::resolve("", &path).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("read instructions file {}", path.display())
+        );
+        assert_eq!(err.source.kind(), std::io::ErrorKind::NotFound);
+    }
+}

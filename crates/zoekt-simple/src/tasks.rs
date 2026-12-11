@@ -113,3 +113,130 @@ impl std::fmt::Display for TaskId {
         f.write_str(&self.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(tracker: &TaskTracker, id: &TaskId) -> TaskStatus {
+        match tracker.get(id) {
+            TaskLookup::Found(task) => task.status,
+            TaskLookup::Unknown => panic!("task {id} unknown"),
+        }
+    }
+
+    #[test]
+    fn task_ids_are_version_4_uuids() {
+        let id = TaskId::generate();
+        let text = id.as_str();
+        assert_eq!(text.len(), 36);
+        let groups: Vec<&str> = text.split('-').collect();
+        assert_eq!(
+            groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
+            [8, 4, 4, 4, 12]
+        );
+        assert!(
+            text.bytes()
+                .all(|b| b == b'-' || b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert_eq!(&groups[2][..1], "4");
+        assert!(matches!(&groups[3][..1], "8" | "9" | "a" | "b"), "{text}");
+    }
+
+    #[test]
+    fn task_ids_differ() {
+        assert_ne!(TaskId::generate(), TaskId::generate());
+    }
+
+    #[test]
+    fn a_created_task_is_pending_for_its_repository() {
+        let tracker = TaskTracker::default();
+        let id = tracker.create(RepoPath::from("h/o/r".to_owned()));
+        let TaskLookup::Found(task) = tracker.get(&id) else {
+            panic!("created task not found");
+        };
+        assert_eq!(task.id, id);
+        assert_eq!(task.repo, RepoPath::from("h/o/r".to_owned()));
+        assert_eq!(task.status, TaskStatus::Pending);
+    }
+
+    #[test]
+    fn unknown_task_ids_are_not_found() {
+        let tracker = TaskTracker::default();
+        tracker.create(RepoPath::from("h/o/r".to_owned()));
+        assert!(matches!(
+            tracker.get(&TaskId::from("not-a-task".to_owned())),
+            TaskLookup::Unknown
+        ));
+    }
+
+    #[test]
+    fn updates_move_a_task_through_its_states() {
+        let tracker = TaskTracker::default();
+        let id = tracker.create(RepoPath::from("h/o/r".to_owned()));
+        tracker.update(&id, TaskStatus::Running);
+        assert_eq!(status(&tracker, &id), TaskStatus::Running);
+        tracker.update(&id, TaskStatus::Failed("clone failed".to_owned()));
+        assert_eq!(
+            status(&tracker, &id),
+            TaskStatus::Failed("clone failed".to_owned())
+        );
+    }
+
+    #[test]
+    fn updating_an_unknown_task_creates_nothing() {
+        let tracker = TaskTracker::default();
+        let unknown = TaskId::from("ghost".to_owned());
+        tracker.update(&unknown, TaskStatus::Completed);
+        assert!(matches!(tracker.get(&unknown), TaskLookup::Unknown));
+    }
+
+    #[test]
+    fn clones_share_the_same_registry() {
+        let tracker = TaskTracker::default();
+        let id = tracker.clone().create(RepoPath::from("h/o/r".to_owned()));
+        tracker.clone().update(&id, TaskStatus::Completed);
+        assert_eq!(status(&tracker, &id), TaskStatus::Completed);
+    }
+
+    #[test]
+    fn finished_tasks_are_evicted_once_over_the_threshold() {
+        let tracker = TaskTracker::default();
+        let ids: Vec<TaskId> = (0..=EVICTION_THRESHOLD)
+            .map(|n| tracker.create(RepoPath::from(format!("h/o/r{n}"))))
+            .collect();
+        tracker.update(&ids[0], TaskStatus::Running);
+        tracker.update(&ids[1], TaskStatus::Failed("x".to_owned()));
+        for id in &ids[3..] {
+            tracker.update(id, TaskStatus::Completed);
+        }
+        // ids[2] stays pending.
+        let newest = tracker.create(RepoPath::from("h/o/new".to_owned()));
+
+        let remaining = tracker.tasks.lock().unwrap().len();
+        assert_eq!(remaining, 3);
+        assert_eq!(status(&tracker, &ids[0]), TaskStatus::Running);
+        assert_eq!(status(&tracker, &ids[2]), TaskStatus::Pending);
+        assert_eq!(status(&tracker, &newest), TaskStatus::Pending);
+        assert!(matches!(tracker.get(&ids[1]), TaskLookup::Unknown));
+    }
+
+    #[test]
+    fn nothing_is_evicted_at_the_threshold() {
+        let tracker = TaskTracker::default();
+        let first = tracker.create(RepoPath::from("h/o/first".to_owned()));
+        tracker.update(&first, TaskStatus::Completed);
+        for n in 1..EVICTION_THRESHOLD {
+            tracker.create(RepoPath::from(format!("h/o/r{n}")));
+        }
+        // Exactly the threshold before this create: no eviction yet.
+        tracker.create(RepoPath::from("h/o/last".to_owned()));
+        assert_eq!(status(&tracker, &first), TaskStatus::Completed);
+        assert_eq!(tracker.tasks.lock().unwrap().len(), EVICTION_THRESHOLD + 1);
+    }
+
+    #[test]
+    fn task_id_displays_as_its_text() {
+        assert_eq!(TaskId::from("abc".to_owned()).to_string(), "abc");
+    }
+}

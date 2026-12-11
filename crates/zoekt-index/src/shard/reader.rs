@@ -77,3 +77,81 @@ impl<'f> ShardReader<'f> {
         Ok(bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::Write as _;
+
+    fn mapped(bytes: &[u8]) -> (tempfile::NamedTempFile, IndexFile) {
+        let mut temp = tempfile::NamedTempFile::new().expect("temp file");
+        temp.write_all(bytes).expect("writes");
+        let file = IndexFile::open(temp.path()).expect("maps");
+        (temp, file)
+    }
+
+    #[test]
+    fn reads_values_in_sequence() {
+        let (_temp, file) = mapped(&[0, 0, 1, 0, 0xAC, 0x02, 3, b'a', b'b', b'c']);
+        let mut reader = ShardReader::new(&file);
+        assert_eq!(reader.u32().expect("reads"), 256);
+        assert_eq!(reader.varint().expect("reads"), 300);
+        assert_eq!(reader.str().expect("reads"), b"abc");
+        assert_eq!(reader.offset(), 10);
+    }
+
+    #[test]
+    fn seeks_to_an_offset() {
+        let (_temp, file) = mapped(&[9, 9, 0, 0, 0, 7]);
+        let mut reader = ShardReader::new(&file);
+        reader.seek(2);
+        assert_eq!(reader.u32().expect("reads"), 7);
+        assert!(std::ptr::eq(reader.file(), &file));
+    }
+
+    #[test]
+    fn failed_u32_still_advances() {
+        let (_temp, file) = mapped(&[1, 2]);
+        let mut reader = ShardReader::new(&file);
+        assert!(matches!(reader.u32(), Err(LoadError::Read(_))));
+        assert_eq!(reader.offset(), 4);
+    }
+
+    #[test]
+    fn rejects_varints_overflowing_64_bits() {
+        let (_temp, file) = mapped(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02]);
+        assert!(matches!(
+            ShardReader::new(&file).varint(),
+            Err(LoadError::VarintOverflow)
+        ));
+        let (_temp, file) = mapped(&[0x80; 11]);
+        assert!(matches!(
+            ShardReader::new(&file).varint(),
+            Err(LoadError::VarintOverflow)
+        ));
+    }
+
+    #[test]
+    fn reads_the_largest_varint() {
+        let (_temp, file) = mapped(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01]);
+        assert_eq!(ShardReader::new(&file).varint().expect("reads"), u64::MAX);
+    }
+
+    #[test]
+    fn truncated_varint_is_a_read_error() {
+        let (_temp, file) = mapped(&[0x80]);
+        assert!(matches!(
+            ShardReader::new(&file).varint(),
+            Err(LoadError::Read(_))
+        ));
+    }
+
+    #[test]
+    fn string_past_the_end_leaves_the_offset_after_its_length() {
+        let (_temp, file) = mapped(&[5, b'a']);
+        let mut reader = ShardReader::new(&file);
+        assert!(matches!(reader.str(), Err(LoadError::Read(_))));
+        assert_eq!(reader.offset(), 1);
+    }
+}

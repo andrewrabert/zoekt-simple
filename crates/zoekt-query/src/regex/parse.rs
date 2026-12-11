@@ -1627,3 +1627,744 @@ impl Polarity {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(pattern: &str) -> Regexp {
+        match Regexp::parse(pattern, Flags::PERL) {
+            Ok(re) => re,
+            Err(err) => panic!("{pattern:?} failed: {err:?}"),
+        }
+    }
+
+    fn hir(pattern: &str) -> String {
+        parse(pattern).to_hir().to_string()
+    }
+
+    fn error(pattern: &str, flags: Flags) -> (ErrorCode, String) {
+        match Regexp::parse(pattern, flags) {
+            Ok(re) => panic!("{pattern:?} parsed as {re:?}"),
+            Err(err) => (err.code(), err.expr),
+        }
+    }
+
+    fn perl_error(pattern: &str) -> (ErrorCode, String) {
+        error(pattern, Flags::PERL)
+    }
+
+    fn literal(s: &str) -> Regexp {
+        Regexp {
+            flags: Flags::default(),
+            node: Node::Literal(Literal::from(s)),
+        }
+    }
+
+    fn class(ranges: &[(u32, u32)]) -> Regexp {
+        Regexp {
+            flags: Flags::default(),
+            node: Node::CharClass(CharClass(
+                ranges
+                    .iter()
+                    .map(|&(lo, hi)| RuneRange {
+                        lo: Rune(lo),
+                        hi: Rune(hi),
+                    })
+                    .collect(),
+            )),
+        }
+    }
+
+    fn concat(subs: Vec<Regexp>) -> Regexp {
+        Regexp {
+            flags: Flags::default(),
+            node: Node::Concat(subs),
+        }
+    }
+
+    #[test]
+    fn merges_adjacent_runes_into_one_literal() {
+        let re = parse("abc");
+        assert_eq!(re, literal("abc"));
+        assert_eq!(re.flags, Flags::PERL);
+    }
+
+    #[test]
+    fn literal_flag_parses_metacharacters_verbatim() {
+        let re = Regexp::parse("a.b(", Flags::LITERAL).unwrap();
+        assert_eq!(re, literal("a.b("));
+    }
+
+    #[test]
+    fn empty_pattern_is_empty_match() {
+        assert!(matches!(parse("").node, Node::EmptyMatch));
+        assert!(matches!(parse("(?:)").node, Node::EmptyMatch));
+    }
+
+    #[test]
+    fn single_rune_alternation_becomes_class() {
+        assert_eq!(parse("a|b|c"), class(&[(0x61, 0x63)]));
+    }
+
+    #[test]
+    fn identical_alternatives_collapse() {
+        assert_eq!(parse("a|a"), literal("a"));
+    }
+
+    #[test]
+    fn factors_common_literal_prefix() {
+        assert_eq!(
+            parse("abc|abd"),
+            concat(vec![literal("ab"), class(&[(0x63, 0x64)])])
+        );
+        assert_eq!(
+            parse("ab|ac|ad"),
+            concat(vec![literal("a"), class(&[(0x62, 0x64)])])
+        );
+    }
+
+    #[test]
+    fn factors_common_simple_leading_regexp() {
+        assert_eq!(hir("a.b|a.c"), hir("a.[bc]"));
+    }
+
+    #[test]
+    fn keeps_empty_alternatives() {
+        assert_eq!(hir("x|"), "(?:x|(?:))");
+        assert_eq!(hir("|x"), "(?:(?:)|x)");
+    }
+
+    #[test]
+    fn parses_repetition_operators() {
+        assert!(matches!(parse("a*").node, Node::Star(_)));
+        assert!(matches!(parse("a+").node, Node::Plus(_)));
+        assert!(matches!(parse("a?").node, Node::Quest(_)));
+    }
+
+    #[test]
+    fn question_mark_after_operator_makes_it_non_greedy() {
+        let re = parse("a+?");
+        assert!(matches!(re.node, Node::Plus(_)));
+        assert_eq!(re.flags.state(Flags::NON_GREEDY), FlagState::Set);
+        assert_eq!(hir("a*?"), "a*?");
+    }
+
+    #[test]
+    fn ungreedy_flag_swaps_greediness() {
+        assert_eq!(
+            parse("(?U)a+").flags.state(Flags::NON_GREEDY),
+            FlagState::Set
+        );
+        assert_eq!(
+            parse("(?U)a+?").flags.state(Flags::NON_GREEDY),
+            FlagState::Clear
+        );
+    }
+
+    #[test]
+    fn parses_counted_repetitions() {
+        let bounded = parse("a{2,4}");
+        assert!(matches!(
+            bounded.node,
+            Node::Repeat {
+                min: 2,
+                max: RepeatMax::Bounded(4),
+                ..
+            }
+        ));
+        let exact = parse("a{3}");
+        assert!(matches!(
+            exact.node,
+            Node::Repeat {
+                min: 3,
+                max: RepeatMax::Bounded(3),
+                ..
+            }
+        ));
+        let open = parse("a{2,}");
+        assert!(matches!(
+            open.node,
+            Node::Repeat {
+                min: 2,
+                max: RepeatMax::Unbounded,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn malformed_braces_are_literal() {
+        for pattern in ["a{", "a{1", "a{1,", "a{,2}", "a{01}", "a{x}"] {
+            assert_eq!(parse(pattern), literal(pattern), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn rejects_out_of_range_repeat_counts() {
+        assert_eq!(
+            perl_error("a{3,2}"),
+            (ErrorCode::InvalidRepeatSize, "{3,2}".to_owned())
+        );
+        assert_eq!(
+            perl_error("a{1001}"),
+            (ErrorCode::InvalidRepeatSize, "{1001}".to_owned())
+        );
+        assert_eq!(
+            perl_error("a{2,1001}"),
+            (ErrorCode::InvalidRepeatSize, "{2,1001}".to_owned())
+        );
+        assert_eq!(
+            perl_error("a{100000000}"),
+            (ErrorCode::InvalidRepeatSize, "{100000000}".to_owned())
+        );
+    }
+
+    #[test]
+    fn accepts_repeat_count_at_limit() {
+        assert!(matches!(
+            parse("a{1000}").node,
+            Node::Repeat { min: 1000, .. }
+        ));
+    }
+
+    #[test]
+    fn rejects_nested_repeats_expanding_past_limit() {
+        assert_eq!(
+            perl_error("((a{100}){100}){100}"),
+            (ErrorCode::InvalidRepeatSize, "{100}".to_owned())
+        );
+        assert!(Regexp::parse("(a{10}){100}", Flags::PERL).is_ok());
+    }
+
+    #[test]
+    fn rejects_stacked_repetition_operators_in_perl_mode() {
+        assert_eq!(
+            perl_error("a**"),
+            (ErrorCode::InvalidRepeatOp, "**".to_owned())
+        );
+        assert_eq!(
+            perl_error("a*+"),
+            (ErrorCode::InvalidRepeatOp, "*+".to_owned())
+        );
+        assert_eq!(
+            perl_error("a*??"),
+            (ErrorCode::InvalidRepeatOp, "*??".to_owned())
+        );
+        assert_eq!(
+            perl_error("a{2}{3}"),
+            (ErrorCode::InvalidRepeatOp, "{2}{3}".to_owned())
+        );
+    }
+
+    #[test]
+    fn allows_stacked_repetition_operators_in_posix_mode() {
+        let re = Regexp::parse("a**", Flags::POSIX).unwrap();
+        assert!(matches!(re.node, Node::Star(ref sub) if matches!(sub.node, Node::Star(_))));
+    }
+
+    #[test]
+    fn rejects_repetition_without_operand() {
+        assert_eq!(
+            perl_error("*"),
+            (ErrorCode::MissingRepeatArgument, "*".to_owned())
+        );
+        assert_eq!(
+            perl_error("(+)"),
+            (ErrorCode::MissingRepeatArgument, "+".to_owned())
+        );
+        assert_eq!(
+            perl_error("a|?"),
+            (ErrorCode::MissingRepeatArgument, "?".to_owned())
+        );
+        assert_eq!(
+            perl_error("{1}"),
+            (ErrorCode::MissingRepeatArgument, "{1}".to_owned())
+        );
+    }
+
+    #[test]
+    fn numbers_captures_left_to_right() {
+        let re = parse("(a)(?P<name>b)(?:c)");
+        let Node::Concat(subs) = re.node else {
+            panic!("expected a concatenation");
+        };
+        assert!(matches!(
+            &subs[0].node,
+            Node::Capture {
+                index: CaptureIndex(1),
+                name: CaptureName::Unnamed,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &subs[1].node,
+            Node::Capture { index: CaptureIndex(2), name: CaptureName::Named(n), .. } if n == "name"
+        ));
+        assert_eq!(subs[2], literal("c"));
+    }
+
+    #[test]
+    fn accepts_angle_bracket_named_capture() {
+        assert!(matches!(
+            parse("(?<n_1>a)").node,
+            Node::Capture { name: CaptureName::Named(ref n), .. } if n == "n_1"
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_named_captures() {
+        assert_eq!(
+            perl_error("(?P<>a)"),
+            (ErrorCode::InvalidNamedCapture, "(?P<>".to_owned())
+        );
+        assert_eq!(
+            perl_error("(?P<a-b>a)"),
+            (ErrorCode::InvalidNamedCapture, "(?P<a-b>".to_owned())
+        );
+        assert_eq!(
+            perl_error("(?P<n"),
+            (ErrorCode::InvalidNamedCapture, "(?P<n".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_unbalanced_parentheses() {
+        assert_eq!(perl_error("(a"), (ErrorCode::MissingParen, "(a".to_owned()));
+        assert_eq!(perl_error("("), (ErrorCode::MissingParen, "(".to_owned()));
+        assert_eq!(
+            perl_error("a)"),
+            (ErrorCode::UnexpectedParen, "a)".to_owned())
+        );
+        assert_eq!(
+            perl_error(")"),
+            (ErrorCode::UnexpectedParen, ")".to_owned())
+        );
+    }
+
+    #[test]
+    fn flag_groups_set_and_clear_flags() {
+        let re = parse("(?i)a");
+        assert_eq!(re.flags.state(Flags::FOLD_CASE), FlagState::Set);
+        let re = parse("(?i)(?-i)a");
+        assert_eq!(re.flags.state(Flags::FOLD_CASE), FlagState::Clear);
+        assert!(matches!(parse("(?s).").node, Node::AnyChar));
+        assert!(matches!(parse("(?m)^").node, Node::BeginLine));
+    }
+
+    #[test]
+    fn scoped_flags_end_with_their_group() {
+        assert_eq!(hir("(?i:a)b"), "(?:[Aa]b)");
+        assert_eq!(hir("(?i-s:a.)."), hir("(?i:a)(?-s:.)."));
+    }
+
+    #[test]
+    fn rejects_malformed_flag_groups() {
+        assert_eq!(
+            perl_error("(?z)"),
+            (ErrorCode::InvalidPerlOp, "(?z".to_owned())
+        );
+        assert_eq!(
+            perl_error("(?i-)"),
+            (ErrorCode::InvalidPerlOp, "(?i-)".to_owned())
+        );
+        assert_eq!(
+            perl_error("(?--i)"),
+            (ErrorCode::InvalidPerlOp, "(?--".to_owned())
+        );
+        assert_eq!(
+            perl_error("(?"),
+            (ErrorCode::InvalidPerlOp, "(?".to_owned())
+        );
+        assert_eq!(
+            perl_error("(?i"),
+            (ErrorCode::InvalidPerlOp, "(?i".to_owned())
+        );
+    }
+
+    #[test]
+    fn question_paren_without_perl_extensions_is_missing_argument() {
+        assert_eq!(
+            error("(?i)a", Flags::POSIX),
+            (ErrorCode::MissingRepeatArgument, "?".to_owned())
+        );
+    }
+
+    #[test]
+    fn case_folded_literal_stores_smallest_variant() {
+        let re = parse("(?i)k");
+        assert_eq!(
+            re,
+            Regexp {
+                flags: Flags::FOLD_CASE,
+                node: Node::Literal(Literal::from("K")),
+            }
+        );
+        assert_eq!(re.to_hir().to_string(), "[Kk\u{212A}]");
+    }
+
+    #[test]
+    fn two_case_variant_class_becomes_folded_literal() {
+        let expected = Regexp {
+            flags: Flags::FOLD_CASE,
+            node: Node::Literal(Literal::from("A")),
+        };
+        assert_eq!(parse("[aA]"), expected);
+        assert_eq!(parse("[Aa]"), expected);
+        assert_eq!(parse("[Kk]"), class(&[(0x4B, 0x4B), (0x6B, 0x6B)]));
+    }
+
+    #[test]
+    fn single_rune_class_becomes_literal() {
+        assert_eq!(parse("[a]"), literal("a"));
+        assert_eq!(parse("[a]bc"), literal("abc"));
+    }
+
+    #[test]
+    fn caret_and_dollar_depend_on_one_line_flag() {
+        let one_line = parse("^a$");
+        let Node::Concat(subs) = one_line.node else {
+            panic!("expected a concatenation");
+        };
+        assert!(matches!(subs[0].node, Node::BeginText));
+        assert!(matches!(subs[2].node, Node::EndText));
+        assert_eq!(subs[2].flags.state(Flags::WAS_DOLLAR), FlagState::Set);
+
+        assert_eq!(hir("(?m)^a$"), "(?:(?m:^)a(?m:$))");
+    }
+
+    #[test]
+    fn parses_perl_assertion_escapes() {
+        assert_eq!(hir(r"\Aa\z"), r"(?:\Aa\z)");
+        assert_eq!(hir(r"\bx\B"), r"(?:(?-u:\b)x(?-u:\B))");
+        let end = parse(r"\z");
+        assert_eq!(end.flags.state(Flags::WAS_DOLLAR), FlagState::Clear);
+    }
+
+    #[test]
+    fn rejects_any_byte_escape() {
+        assert_eq!(
+            perl_error(r"\C"),
+            (ErrorCode::InvalidEscape, r"\C".to_owned())
+        );
+    }
+
+    #[test]
+    fn quoted_section_is_literal() {
+        assert_eq!(parse(r"\Qa.b\Ec"), literal("a.bc"));
+        assert_eq!(parse(r"\Qa.b"), literal("a.b"));
+        assert_eq!(parse(r"x\Q\E"), literal("x"));
+    }
+
+    #[test]
+    fn parses_hex_escapes() {
+        assert_eq!(parse(r"\x41"), literal("A"));
+        assert_eq!(parse(r"\x{263a}"), literal("☺"));
+        assert_eq!(parse(r"\x{10FFFF}"), literal("\u{10FFFF}"));
+    }
+
+    #[test]
+    fn rejects_malformed_hex_escapes() {
+        assert_eq!(
+            perl_error(r"\x{110000}"),
+            (ErrorCode::InvalidEscape, r"\x{110000".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\x{}"),
+            (ErrorCode::InvalidEscape, r"\x{}".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\x{41"),
+            (ErrorCode::InvalidEscape, r"\x{41".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\x{4g}"),
+            (ErrorCode::InvalidEscape, r"\x{4g".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\x4"),
+            (ErrorCode::InvalidEscape, r"\x4".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\x"),
+            (ErrorCode::InvalidEscape, r"\x".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\xg1"),
+            (ErrorCode::InvalidEscape, r"\xg1".to_owned())
+        );
+    }
+
+    #[test]
+    fn parses_octal_escapes() {
+        assert_eq!(parse(r"\101"), literal("A"));
+        assert_eq!(parse(r"\0"), literal("\0"));
+        assert_eq!(parse(r"\12"), literal("\n"));
+        assert_eq!(parse(r"\1011"), literal("A1"));
+    }
+
+    #[test]
+    fn rejects_backreferences() {
+        assert_eq!(
+            perl_error(r"\1"),
+            (ErrorCode::InvalidEscape, r"\1".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\8"),
+            (ErrorCode::InvalidEscape, r"\8".to_owned())
+        );
+    }
+
+    #[test]
+    fn parses_c_escapes() {
+        assert_eq!(parse(r"\a\f\n\r\t\v"), literal("\u{07}\u{0C}\n\r\t\u{0B}"));
+    }
+
+    #[test]
+    fn escaped_punctuation_is_itself() {
+        assert_eq!(parse(r"\.\*\\\-"), literal(r".*\-"));
+    }
+
+    #[test]
+    fn rejects_unknown_letter_escapes() {
+        assert_eq!(
+            perl_error(r"\q"),
+            (ErrorCode::InvalidEscape, r"\q".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\é"),
+            (ErrorCode::InvalidEscape, r"\é".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_trailing_backslash() {
+        assert_eq!(
+            perl_error("a\\"),
+            (ErrorCode::TrailingBackslash, String::new())
+        );
+    }
+
+    #[test]
+    fn parses_perl_class_escapes() {
+        assert_eq!(parse(r"\d"), class(&[(0x30, 0x39)]));
+        assert_eq!(parse(r"\D"), class(&[(0, 0x2F), (0x3A, MAX_RUNE)]));
+        assert_eq!(parse(r"[\d]"), class(&[(0x30, 0x39)]));
+        assert_eq!(
+            parse(r"[\s\d]"),
+            class(&[(0x9, 0xA), (0xC, 0xD), (0x20, 0x20), (0x30, 0x39)])
+        );
+    }
+
+    #[test]
+    fn perl_class_escapes_need_perl_extensions() {
+        assert_eq!(
+            error(r"\d", Flags::POSIX),
+            (ErrorCode::InvalidEscape, r"\d".to_owned())
+        );
+    }
+
+    #[test]
+    fn parses_bracketed_classes() {
+        assert_eq!(parse("[a-c]"), class(&[(0x61, 0x63)]));
+        assert_eq!(parse("[a-cx]"), class(&[(0x61, 0x63), (0x78, 0x78)]));
+        assert_eq!(parse("[]a]"), class(&[(0x5D, 0x5D), (0x61, 0x61)]));
+        assert_eq!(parse("[a-]"), class(&[(0x2D, 0x2D), (0x61, 0x61)]));
+        assert_eq!(parse("[-a]"), class(&[(0x2D, 0x2D), (0x61, 0x61)]));
+    }
+
+    #[test]
+    fn negated_class_includes_newline_only_with_class_nl() {
+        assert_eq!(parse("[^a]"), class(&[(0, 0x60), (0x62, MAX_RUNE)]));
+        let without_nl = Regexp::parse("[^a]", Flags::PERL_X).unwrap();
+        assert_eq!(
+            without_nl,
+            class(&[(0, 0x9), (0xB, 0x60), (0x62, MAX_RUNE)])
+        );
+    }
+
+    #[test]
+    fn negated_newline_class_is_any_char_but_newline() {
+        assert!(matches!(parse(r"[^\n]").node, Node::AnyCharNotNl));
+    }
+
+    #[test]
+    fn case_folds_class_ranges() {
+        let expected = Regexp {
+            flags: Flags::FOLD_CASE,
+            ..class(&[(0x41, 0x43), (0x61, 0x63)])
+        };
+        assert_eq!(parse("(?i)[a-c]"), expected);
+    }
+
+    #[test]
+    fn parses_posix_named_classes() {
+        assert_eq!(parse("[[:alpha:]]"), class(&[(0x41, 0x5A), (0x61, 0x7A)]));
+        assert_eq!(parse("[[:^digit:]]"), class(&[(0, 0x2F), (0x3A, MAX_RUNE)]));
+        assert_eq!(parse("[[:digit:]x]"), class(&[(0x30, 0x39), (0x78, 0x78)]));
+    }
+
+    #[test]
+    fn rejects_unknown_posix_class() {
+        assert_eq!(
+            perl_error("[[:foo:]]"),
+            (ErrorCode::InvalidCharRange, "[:foo:]".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_reversed_class_range() {
+        assert_eq!(
+            perl_error("[z-a]"),
+            (ErrorCode::InvalidCharRange, "z-a".to_owned())
+        );
+    }
+
+    #[test]
+    fn rejects_unclosed_class() {
+        assert_eq!(
+            perl_error("[a"),
+            (ErrorCode::MissingBracket, "[a".to_owned())
+        );
+        assert_eq!(
+            perl_error("[a-"),
+            (ErrorCode::MissingBracket, "[a-".to_owned())
+        );
+        assert_eq!(
+            perl_error("[^"),
+            (ErrorCode::MissingBracket, "[^".to_owned())
+        );
+    }
+
+    #[test]
+    fn posix_mode_rejects_dash_in_middle_of_class() {
+        assert_eq!(
+            error("[a-b-c]", Flags::POSIX),
+            (ErrorCode::InvalidCharRange, "-c".to_owned())
+        );
+        assert!(Regexp::parse("[a-b-c]", Flags::PERL).is_ok());
+    }
+
+    #[test]
+    fn parses_unicode_classes() {
+        let greek = parse(r"\p{Greek}");
+        let Node::CharClass(ref ranges) = greek.node else {
+            panic!("expected a class");
+        };
+        assert_eq!(
+            ranges.0[0],
+            RuneRange {
+                lo: Rune(0x370),
+                hi: Rune(0x373)
+            }
+        );
+
+        let single = parse(r"\pL");
+        assert!(matches!(single.node, Node::CharClass(_)));
+    }
+
+    #[test]
+    fn negates_unicode_classes() {
+        let negated = parse(r"\P{Greek}");
+        assert_eq!(parse(r"\p{^Greek}"), negated);
+        assert_eq!(parse(r"\P{^Greek}"), parse(r"\p{Greek}"));
+        let Node::CharClass(ranges) = negated.node else {
+            panic!("expected a class");
+        };
+        assert_eq!(
+            ranges.0[0],
+            RuneRange {
+                lo: Rune(0),
+                hi: Rune(0x36F)
+            }
+        );
+    }
+
+    #[test]
+    fn parses_unicode_class_inside_brackets() {
+        assert_eq!(parse(r"[\p{Greek}]"), parse(r"\p{Greek}"));
+    }
+
+    #[test]
+    fn rejects_unknown_unicode_classes() {
+        assert_eq!(
+            perl_error(r"\p{Foo}"),
+            (ErrorCode::InvalidCharRange, r"\p{Foo}".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\p"),
+            (ErrorCode::InvalidCharRange, r"\p".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\pX"),
+            (ErrorCode::InvalidCharRange, r"\pX".to_owned())
+        );
+        assert_eq!(
+            perl_error(r"\p{Greek"),
+            (ErrorCode::InvalidCharRange, r"\p{Greek".to_owned())
+        );
+    }
+
+    #[test]
+    fn dot_matches_newline_only_with_dot_nl() {
+        assert!(matches!(parse(".").node, Node::AnyCharNotNl));
+        assert!(matches!(
+            Regexp::parse(".", Flags::MATCH_NL).unwrap().node,
+            Node::AnyChar
+        ));
+    }
+
+    #[test]
+    fn rejects_too_deep_nesting() {
+        let pattern = format!("{}a{}", "(".repeat(1001), ")".repeat(1001));
+        assert_eq!(
+            perl_error(&pattern),
+            (ErrorCode::NestingDepth, pattern.clone())
+        );
+        let shallow = format!("{}a{}", "(".repeat(500), ")".repeat(500));
+        assert!(Regexp::parse(&shallow, Flags::PERL).is_ok());
+    }
+
+    #[test]
+    fn rejects_programs_too_large_to_compile() {
+        let pattern = format!("b{{1000}}(?:{}){{1000}}", "a".repeat(4000));
+        assert_eq!(perl_error(&pattern), (ErrorCode::Large, pattern.clone()));
+    }
+
+    #[test]
+    fn displays_syntax_error_with_expression() {
+        let err = Regexp::parse("a)", Flags::PERL).unwrap_err();
+        assert_eq!(err.to_string(), r#"invalid regular expression "a)""#);
+        assert_eq!(ErrorCode::UnexpectedParen.to_string(), "unexpected )");
+    }
+
+    #[test]
+    fn compiled_size_counts_instructions() {
+        assert_eq!(parse("abc").compiled_size(), 3);
+        assert_eq!(parse("a*").compiled_size(), 3);
+        assert_eq!(parse("a+").compiled_size(), 2);
+        assert_eq!(parse("a{2,4}").compiled_size(), 6);
+        assert_eq!(parse("a{3,}").compiled_size(), 4);
+        assert_eq!(parse("^").compiled_size(), 1);
+    }
+
+    #[test]
+    fn height_counts_nesting_levels() {
+        assert_eq!(parse("a").height(), 1);
+        assert_eq!(parse("(a*)b").height(), 4);
+    }
+
+    #[test]
+    fn repeat_validity_multiplies_nested_counts() {
+        let re = Regexp {
+            flags: Flags::default(),
+            node: Node::Repeat {
+                sub: Box::new(parse("a{10}")),
+                min: 0,
+                max: RepeatMax::Bounded(100),
+            },
+        };
+        assert!(re.repeat_is_valid(1000));
+        assert!(!re.repeat_is_valid(999));
+    }
+}

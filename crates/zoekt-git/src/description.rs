@@ -179,3 +179,317 @@ impl RepoDescription {
         self.0.line_fragment_template = templates.line;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bstr::BString;
+    use zoekt_index::{
+        CommitUrlTemplate, FileUrlTemplate, LineFragmentTemplate, Rank, TenantId, Timestamp,
+    };
+
+    use super::*;
+    use crate::{config::RepoConfig, repo::GitRepo};
+
+    /// The zoekt config of a fresh bare repository whose config file is `text`.
+    fn config(text: &str) -> ZoektConfig {
+        let dir = tempfile::tempdir().expect("tempdir");
+        gix::init_bare(dir.path()).expect("init bare repository");
+        let repo = GitRepo::open(dir.path()).expect("open repository");
+        std::fs::write(dir.path().join("config"), text).expect("write config");
+        match ZoektConfig::read(&repo).expect("the config is valid") {
+            RepoConfig::Loaded(config) => *config,
+            RepoConfig::Unreadable(error) => panic!("config unreadable: {error}"),
+        }
+    }
+
+    fn configured(text: &str) -> Repository {
+        let mut description =
+            RepoDescription::new(&GitDir::from(std::path::PathBuf::from("/r.git")));
+        description.apply_config(config(text));
+        description.into_repository()
+    }
+
+    fn commit(hex: &str, unix_seconds: i64) -> ResolvedCommit {
+        let offset = chrono::FixedOffset::east_opt(0).expect("zero offset");
+        ResolvedCommit {
+            id: gix::ObjectId::from_hex(hex.as_bytes()).expect("valid hex"),
+            tree: gix::ObjectId::empty_tree(gix::hash::Kind::Sha1),
+            committed: Timestamp::from(
+                chrono::DateTime::from_timestamp(unix_seconds, 0)
+                    .expect("valid time")
+                    .with_timezone(&offset),
+            ),
+        }
+    }
+
+    #[test]
+    fn new_description_records_the_source_directory() {
+        let description =
+            RepoDescription::new(&GitDir::from(std::path::PathBuf::from("/srv/a.git")));
+        assert_eq!(
+            description.repository().source,
+            RepoSource("/srv/a.git".to_owned())
+        );
+        assert_eq!(description.repository().name, RepoName::default());
+    }
+
+    #[test]
+    fn config_sets_name_id_tenant_and_raw_options() {
+        let repository = configured("[zoekt]\n\tname = acme/repo\n\trepoid = 9\n\ttenantid = 3\n");
+        assert_eq!(repository.name, RepoName("acme/repo".to_owned()));
+        assert_eq!(repository.id, zoekt_query::RepoId::from(9));
+        assert_eq!(repository.tenant_id, TenantId(3));
+        assert_eq!(
+            repository.raw_config.get("name").map(String::as_str),
+            Some("acme/repo")
+        );
+        assert_eq!(
+            repository.raw_config.get("repoid").map(String::as_str),
+            Some("9")
+        );
+        assert_eq!(repository.url, RepoUrl::default());
+    }
+
+    #[test]
+    fn github_origin_names_the_repository_and_sets_templates_without_dot_git() {
+        let repository = configured("[remote \"origin\"]\n\turl = git@github.com:org/repo.git\n");
+        assert_eq!(repository.name, RepoName("github.com/org/repo".to_owned()));
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://github.com/org/repo".to_owned())
+        );
+        assert_eq!(
+            repository.commit_url_template,
+            CommitUrlTemplate(
+                "{{URLJoinPath \"https://github.com/org/repo\" \"commit\" .Version}}".to_owned()
+            )
+        );
+        assert_eq!(
+            repository.line_fragment_template,
+            LineFragmentTemplate("#L{{.LineNumber}}".to_owned())
+        );
+    }
+
+    #[test]
+    fn googlesource_origin_keeps_dot_git_in_templates_and_ranks_by_default() {
+        let repository = configured(
+            "[remote \"origin\"]\n\turl = https://chromium.googlesource.com/chromium/src.git\n",
+        );
+        assert_eq!(
+            repository.name,
+            RepoName("chromium.googlesource.com/chromium/src".to_owned())
+        );
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://chromium.googlesource.com/chromium/src.git".to_owned())
+        );
+        assert_eq!(
+            repository.file_url_template,
+            FileUrlTemplate(
+                "{{URLJoinPath \"https://chromium.googlesource.com/chromium/src.git\" \"+\" .Version .Path}}"
+                    .to_owned()
+            )
+        );
+        assert_eq!(repository.rank, Rank(7108));
+    }
+
+    #[test]
+    fn unknown_origin_host_names_the_repository_without_templates() {
+        let repository =
+            configured("[remote \"origin\"]\n\turl = https://example.com/team/r.git\n");
+        assert_eq!(repository.name, RepoName("example.com/team/r".to_owned()));
+        assert_eq!(repository.url, RepoUrl::default());
+        assert_eq!(repository.commit_url_template, CommitUrlTemplate::default());
+    }
+
+    #[test]
+    fn unparsable_origin_leaves_the_repository_unnamed_but_applies_the_id() {
+        let repository = configured("[zoekt]\n\trepoid = 5\n[remote \"origin\"]\n\turl = ://bad\n");
+        assert_eq!(repository.name, RepoName::default());
+        assert_eq!(repository.id, zoekt_query::RepoId::from(5));
+    }
+
+    #[test]
+    fn configured_name_takes_precedence_over_origin() {
+        let repository = configured(
+            "[zoekt]\n\tname = mine\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+        );
+        assert_eq!(repository.name, RepoName("mine".to_owned()));
+        assert_eq!(repository.url, RepoUrl::default());
+        assert_eq!(repository.commit_url_template, CommitUrlTemplate::default());
+    }
+
+    #[test]
+    fn typed_web_url_sets_templates_and_name_still_applies() {
+        let repository = configured(
+            "[zoekt]\n\tname = mine\n\tweb-url = https://git.example.com/r\n\tweb-url-type = gitea\n",
+        );
+        assert_eq!(repository.name, RepoName("mine".to_owned()));
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://git.example.com/r".to_owned())
+        );
+        assert_eq!(
+            repository.file_url_template,
+            FileUrlTemplate(
+                "{{URLJoinPath \"https://git.example.com/r\" \"src/commit\" .Version .Path}}?display=source"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn unknown_web_url_type_sets_only_the_https_url_and_skips_the_name() {
+        let repository = configured(
+            "[zoekt]\n\tname = mine\n\tweb-url = ssh+git://git@host.example/r\n\tweb-url-type = bogus\n",
+        );
+        assert_eq!(repository.url, RepoUrl("https://host.example/r".to_owned()));
+        assert_eq!(repository.name, RepoName::default());
+        assert_eq!(repository.commit_url_template, CommitUrlTemplate::default());
+    }
+
+    #[test]
+    fn invalid_typed_web_url_skips_url_and_name() {
+        let repository =
+            configured("[zoekt]\n\tname = mine\n\tweb-url = ://x\n\tweb-url-type = github\n");
+        assert_eq!(repository.url, RepoUrl::default());
+        assert_eq!(repository.name, RepoName::default());
+    }
+
+    #[test]
+    fn plain_web_url_is_replaced_by_origin_templates_without_a_name() {
+        let repository = configured(
+            "[zoekt]\n\tweb-url = https://mirror.example/r\n[remote \"origin\"]\n\turl = https://github.com/org/repo\n",
+        );
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://github.com/org/repo".to_owned())
+        );
+    }
+
+    #[test]
+    fn plain_web_url_is_kept_with_a_name() {
+        let repository = configured("[zoekt]\n\tname = n\n\tweb-url = https://mirror.example/r\n");
+        assert_eq!(
+            repository.url,
+            RepoUrl("https://mirror.example/r".to_owned())
+        );
+        assert_eq!(repository.commit_url_template, CommitUrlTemplate::default());
+    }
+
+    #[test]
+    fn github_counters_rank_the_repository() {
+        let repository = configured("[zoekt]\n\tname = n\n\tgithub-stars = 100\n");
+        assert_eq!(repository.rank, Rank(6444));
+    }
+
+    #[test]
+    fn no_traction_leaves_the_rank_unset() {
+        assert_eq!(configured("[zoekt]\n\tname = n\n").rank, Rank::default());
+    }
+
+    #[test]
+    fn branches_keep_their_order_and_the_latest_commit_date() {
+        let mut description =
+            RepoDescription::new(&GitDir::from(std::path::PathBuf::from("/r.git")));
+        let newer = commit("1111111111111111111111111111111111111111", 2_000);
+        let older = commit("2222222222222222222222222222222222222222", 1_000);
+        description.add_branch(BranchName("main".to_owned()), &newer);
+        description.add_branch(BranchName("dev".to_owned()), &older);
+        let repository = description.into_repository();
+        assert_eq!(
+            repository.branches.iter().cloned().collect::<Vec<_>>(),
+            vec![
+                RepositoryBranch {
+                    name: BranchName("main".to_owned()),
+                    version: CommitId("1111111111111111111111111111111111111111".to_owned()),
+                },
+                RepositoryBranch {
+                    name: BranchName("dev".to_owned()),
+                    version: CommitId("2222222222222222222222222222222222222222".to_owned()),
+                },
+            ]
+        );
+        assert_eq!(repository.latest_commit_date, newer.committed);
+    }
+
+    #[test]
+    fn branch_version_is_recorded_as_given() {
+        let mut description =
+            RepoDescription::new(&GitDir::from(std::path::PathBuf::from("/r.git")));
+        description.add_branch_version(BranchName("main".to_owned()), CommitId("abc".to_owned()));
+        assert_eq!(
+            description
+                .repository()
+                .branches
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![RepositoryBranch {
+                name: BranchName("main".to_owned()),
+                version: CommitId("abc".to_owned()),
+            }]
+        );
+        assert_eq!(
+            description.repository().latest_commit_date,
+            Timestamp::default()
+        );
+    }
+
+    #[test]
+    fn submodule_without_url_is_named_by_its_path() {
+        let description = RepoDescription::submodule(
+            &TreePath::from(BString::from("third_party/lib")),
+            &BaseUrl::Unknown,
+        );
+        assert_eq!(
+            description.repository().name,
+            RepoName("third_party/lib".to_owned())
+        );
+        assert_eq!(description.repository().url, RepoUrl::default());
+    }
+
+    #[test]
+    fn github_submodule_gets_origin_name_and_templates() {
+        let url = BaseUrl::Known(Box::new(
+            "https://github.com/org/lib.git"
+                .parse()
+                .expect("the URL parses"),
+        ));
+        let description = RepoDescription::submodule(&TreePath::from(BString::from("lib")), &url);
+        assert_eq!(
+            description.repository().name,
+            RepoName("github.com/org/lib".to_owned())
+        );
+        assert_eq!(
+            description.repository().url,
+            RepoUrl("https://github.com/org/lib".to_owned())
+        );
+        assert_eq!(
+            description.repository().line_fragment_template,
+            LineFragmentTemplate("#L{{.LineNumber}}".to_owned())
+        );
+    }
+
+    #[test]
+    fn submodule_on_unknown_host_keeps_its_url_and_origin_name() {
+        let url = BaseUrl::Known(Box::new(
+            "https://example.com/lib.git"
+                .parse()
+                .expect("the URL parses"),
+        ));
+        let description = RepoDescription::submodule(&TreePath::from(BString::from("lib")), &url);
+        assert_eq!(
+            description.repository().name,
+            RepoName("example.com/lib".to_owned())
+        );
+        assert_eq!(
+            description.repository().url,
+            RepoUrl("https://example.com/lib.git".to_owned())
+        );
+        assert_eq!(
+            description.repository().commit_url_template,
+            CommitUrlTemplate::default()
+        );
+    }
+}

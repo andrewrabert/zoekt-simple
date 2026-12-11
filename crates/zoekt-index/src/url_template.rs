@@ -492,3 +492,206 @@ impl std::str::FromStr for UrlTemplate {
         Ok(UrlTemplate { nodes })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repository::{BranchName, CommitId};
+
+    const FIELDS: TemplateData<'static> =
+        TemplateData::Fields(&[("Version", "v1"), ("Name", "main")]);
+
+    fn branch() -> RepositoryBranch {
+        RepositoryBranch {
+            name: BranchName("main".to_owned()),
+            version: CommitId("v1".to_owned()),
+        }
+    }
+
+    fn render(source: &str, data: &TemplateData<'_>) -> Result<String, TemplateExecError> {
+        source
+            .parse::<UrlTemplate>()
+            .unwrap_or_else(|err| panic!("{source:?}: {err}"))
+            .render(data)
+    }
+
+    fn parse_error(source: &str) -> TemplateParseError {
+        source.parse::<UrlTemplate>().unwrap_err()
+    }
+
+    #[test]
+    fn renders_literal_text_unchanged() {
+        assert_eq!(
+            render("https://example.com/x", &FIELDS),
+            Ok("https://example.com/x".to_owned())
+        );
+        assert_eq!(render("", &FIELDS), Ok(String::new()));
+    }
+
+    #[test]
+    fn substitutes_fields_from_map_and_branch() {
+        let branch = branch();
+        assert_eq!(
+            render("p{{.Name}}q{{.Version}}", &FIELDS),
+            Ok("pmainqv1".to_owned())
+        );
+        assert_eq!(
+            render("p{{.Name}}q{{.Version}}", &TemplateData::Branch(&branch)),
+            Ok("pmainqv1".to_owned())
+        );
+    }
+
+    #[test]
+    fn missing_map_field_prints_no_value() {
+        assert_eq!(render("{{.Missing}}", &FIELDS), Ok("<no value>".to_owned()));
+    }
+
+    #[test]
+    fn unknown_branch_field_is_an_exec_error_with_column() {
+        let branch = branch();
+        assert_eq!(
+            render("line1\n{{.Missing}}", &TemplateData::Branch(&branch)),
+            Err(TemplateExecError::UnknownBranchField {
+                column: 2,
+                field: "Missing".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn url_join_path_joins_and_escapes_plus_in_elements() {
+        assert_eq!(
+            render(r#"{{URLJoinPath "https://h/a" .Version "x+y"}}"#, &FIELDS),
+            Ok("https://h/a/v1/x%2By".to_owned())
+        );
+        assert_eq!(
+            render(r#"{{URLJoinPath "https://h/" .Name}}"#, &FIELDS),
+            Ok("https://h/main".to_owned())
+        );
+    }
+
+    #[test]
+    fn url_join_path_with_missing_field_is_an_exec_error() {
+        assert_eq!(
+            render("{{URLJoinPath .Missing}}", &FIELDS),
+            Err(TemplateExecError::MissingField {
+                column: 14,
+                field: "Missing".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn url_join_path_reports_url_errors_inline() {
+        assert_eq!(
+            render(r#"{{URLJoinPath "://x" "a"}}"#, &FIELDS),
+            Ok(r#"#!error: parse "://x": missing protocol scheme"#.to_owned())
+        );
+        assert_eq!(
+            render(r#"{{URLJoinPath "https://h" "%zz"}}"#, &FIELDS),
+            Ok(r#"#!error: invalid URL escape "%zz""#.to_owned())
+        );
+    }
+
+    #[test]
+    fn trim_markers_remove_surrounding_whitespace() {
+        assert_eq!(
+            render(r#"a  {{- "b" -}}  c"#, &FIELDS),
+            Ok("abc".to_owned())
+        );
+        assert_eq!(
+            render("a \n{{- .Name}} b", &FIELDS),
+            Ok("amain b".to_owned())
+        );
+    }
+
+    #[test]
+    fn comments_render_nothing() {
+        assert_eq!(render("x{{/* c */}}y", &FIELDS), Ok("xy".to_owned()));
+        assert_eq!(render("x {{- /* c */ -}} y", &FIELDS), Ok("xy".to_owned()));
+    }
+
+    #[test]
+    fn string_literals_are_unquoted_like_go() {
+        assert_eq!(
+            render(r#"{{"a\tb\x41é\101\U0001F600"}}"#, &FIELDS),
+            Ok("a\tbAéA😀".to_owned())
+        );
+        assert_eq!(render("{{`raw\\n`}}", &FIELDS), Ok("raw\\n".to_owned()));
+    }
+
+    #[test]
+    fn rejects_unclosed_actions_and_comments() {
+        assert_eq!(
+            parse_error("{{.A"),
+            TemplateParseError::UnclosedAction { line: 1 }
+        );
+        assert_eq!(
+            parse_error("{{/* open"),
+            TemplateParseError::UnclosedAction { line: 1 }
+        );
+    }
+
+    #[test]
+    fn rejects_unterminated_strings() {
+        assert_eq!(
+            parse_error(r#"{{"abc}}"#),
+            TemplateParseError::UnterminatedString { line: 1 }
+        );
+        assert_eq!(
+            parse_error("{{`abc}}"),
+            TemplateParseError::UnterminatedString { line: 1 }
+        );
+        assert_eq!(
+            parse_error("{{\"ab\ncd\"}}"),
+            TemplateParseError::UnterminatedString { line: 1 }
+        );
+    }
+
+    #[test]
+    fn rejects_undefined_functions_with_their_line() {
+        assert_eq!(
+            parse_error("a\n{{foo}}"),
+            TemplateParseError::UndefinedFunction {
+                line: 2,
+                name: "foo".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_commands_outside_the_supported_subset() {
+        let unexpected = |token: &str| TemplateParseError::Unexpected {
+            line: 1,
+            token: token.to_owned(),
+        };
+        assert_eq!(parse_error("{{}}"), unexpected("end of action"));
+        assert_eq!(
+            parse_error("{{URLJoinPath}}"),
+            unexpected("<URLJoinPath> without arguments")
+        );
+        assert_eq!(parse_error("{{.A .B}}"), unexpected("<.B>"));
+        assert_eq!(parse_error(r#"{{"a" "b"}}"#), unexpected(r#""b""#));
+        assert_eq!(parse_error("{{1}}"), unexpected(r#""1""#));
+        assert_eq!(parse_error("{{.A.B}}"), unexpected("<.A>"));
+        assert_eq!(
+            parse_error(r#"{{URLJoinPath "https://h" foo}}"#),
+            unexpected("<foo>")
+        );
+        assert_eq!(parse_error(r#"{{"\q"}}"#), unexpected(r#"<"\q>"#));
+        assert_eq!(parse_error(r#"{{"\xzz"}}"#), unexpected(r#"<"\xzz>"#));
+        assert_eq!(
+            parse_error("{{/* x */ y}}"),
+            unexpected("end of comment before the closing delimiter")
+        );
+    }
+
+    #[test]
+    fn parse_error_messages_name_the_line() {
+        assert_eq!(parse_error("{{.A").to_string(), "unclosed action on line 1");
+        assert_eq!(
+            parse_error("x\n{{bar}}").to_string(),
+            "undefined function \"bar\" on line 2"
+        );
+    }
+}

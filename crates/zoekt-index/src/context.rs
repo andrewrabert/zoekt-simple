@@ -155,3 +155,110 @@ impl Deadline {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn background_never_ends() {
+        let root = SearchContext::background();
+        assert_eq!(root.check(), Ok(()));
+        assert_eq!(root.deadline(), Deadline::Unbounded);
+        assert_eq!(root.purpose(), SearchPurpose::Query);
+    }
+
+    #[test]
+    fn canceling_a_child_leaves_the_parent_running() {
+        let parent = SearchContext::background().with_cancel();
+        let child = parent.with_cancel();
+        child.cancel();
+        assert_eq!(child.check(), Err(ContextError::Canceled));
+        assert_eq!(parent.check(), Ok(()));
+    }
+
+    #[test]
+    fn canceling_a_parent_ends_its_children() {
+        let parent = SearchContext::background().with_cancel();
+        let grandchild = parent.with_cancel().with_health_check();
+        parent.cancel();
+        assert_eq!(grandchild.check(), Err(ContextError::Canceled));
+    }
+
+    #[test]
+    fn clones_share_cancellation() {
+        let ctx = SearchContext::background().with_cancel();
+        let clone = ctx.clone();
+        clone.cancel();
+        assert_eq!(ctx.check(), Err(ContextError::Canceled));
+    }
+
+    #[test]
+    fn non_positive_timeouts_have_already_expired() {
+        let root = SearchContext::background();
+        assert_eq!(
+            root.with_timeout(NanoDuration(0)).check(),
+            Err(ContextError::DeadlineExceeded)
+        );
+        assert_eq!(
+            root.with_timeout(NanoDuration(-5)).check(),
+            Err(ContextError::DeadlineExceeded)
+        );
+    }
+
+    #[test]
+    fn expired_parent_deadline_ends_children() {
+        let expired = SearchContext::background().with_timeout(NanoDuration(0));
+        let child = expired.with_cancel();
+        assert_eq!(child.check(), Err(ContextError::DeadlineExceeded));
+    }
+
+    #[test]
+    fn child_timeout_cannot_outlive_its_parent() {
+        let hour = NanoDuration(3_600_000_000_000);
+        let parent = SearchContext::background().with_timeout(hour);
+        let child = parent.with_timeout(NanoDuration(2 * hour.0));
+        assert_eq!(child.deadline(), parent.deadline());
+        assert_eq!(child.check(), Ok(()));
+    }
+
+    #[test]
+    fn shorter_child_timeout_sets_an_earlier_deadline() {
+        let hour = NanoDuration(3_600_000_000_000);
+        let parent = SearchContext::background().with_timeout(hour);
+        let child = parent.with_timeout(NanoDuration(1_000_000_000));
+        let (Deadline::At(parent_at), Deadline::At(child_at)) =
+            (parent.deadline(), child.deadline())
+        else {
+            panic!("both contexts have deadlines");
+        };
+        assert!(child_at < parent_at);
+    }
+
+    #[test]
+    fn first_cause_sticks_after_cancel() {
+        let expired = SearchContext::background().with_timeout(NanoDuration(0));
+        expired.cancel();
+        assert_eq!(expired.check(), Err(ContextError::DeadlineExceeded));
+    }
+
+    #[test]
+    fn health_check_purpose_is_inherited() {
+        let check = SearchContext::background().with_health_check();
+        assert_eq!(check.purpose(), SearchPurpose::HealthCheck);
+        assert_eq!(check.with_cancel().purpose(), SearchPurpose::HealthCheck);
+        assert_eq!(
+            check.with_timeout(NanoDuration(1_000_000_000)).purpose(),
+            SearchPurpose::HealthCheck
+        );
+    }
+
+    #[test]
+    fn errors_display_like_go() {
+        assert_eq!(ContextError::Canceled.to_string(), "canceled");
+        assert_eq!(
+            ContextError::DeadlineExceeded.to_string(),
+            "deadline exceeded"
+        );
+    }
+}

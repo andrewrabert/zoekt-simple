@@ -53,3 +53,45 @@ impl<'s> RepoMatchTree<'s> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::match_tree::tests::{document, shard};
+
+    fn two_documents() -> (tempfile::TempDir, Shard) {
+        shard(vec![
+            document("a.txt", "first\n", &["main"]),
+            document("b.txt", "second\n", &["main"]),
+        ])
+    }
+
+    #[test]
+    fn selected_repository_yields_all_its_documents() {
+        let (_dir, shard) = two_documents();
+        let mut tree = RepoMatchTree::new(&shard, vec![RepoSelection::Selected]);
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(0)));
+        tree.prepare(DocId(0));
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(1)));
+        tree.prepare(DocId(1));
+        assert_eq!(tree.next_doc(), NextDoc::End);
+        assert_eq!(tree.matches(DocId(1)), MatchState::Found);
+    }
+
+    #[test]
+    fn rejected_repository_yields_no_documents() {
+        let (_dir, shard) = two_documents();
+        let tree = RepoMatchTree::new(&shard, vec![RepoSelection::Rejected]);
+        assert_eq!(tree.next_doc(), NextDoc::End);
+        assert_eq!(tree.matches(DocId(0)), MatchState::NotFound);
+    }
+
+    #[test]
+    fn repository_missing_from_the_selection_is_not_wanted() {
+        let (_dir, shard) = two_documents();
+        let tree = RepoMatchTree::new(&shard, Vec::new());
+        assert_eq!(tree.next_doc(), NextDoc::End);
+        assert_eq!(tree.matches(DocId(0)), MatchState::NotFound);
+    }
+}

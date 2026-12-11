@@ -76,3 +76,73 @@ impl<'s> DistanceHits<'s> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::corpus::RuneOffset;
+    use crate::hits::postings::CompressedPostings;
+
+    fn hits(iter: &mut DistanceHits<'_>) -> Vec<u32> {
+        let mut found = Vec::new();
+        loop {
+            let hit = iter.first();
+            if hit == Hit::End {
+                return found;
+            }
+            found.push(u32::from(hit));
+            iter.next(hit);
+        }
+    }
+
+    #[test]
+    fn yields_first_hits_followed_by_a_second_hit_at_the_distance() {
+        // first: 1, 10, 20; second: 4, 13, 30.
+        let (first, second) = ([1, 9, 10], [4, 9, 17]);
+        let mut distance = DistanceHits::new(
+            HitIterator::Postings(CompressedPostings::new(&first)),
+            HitIterator::Postings(CompressedPostings::new(&second)),
+            3,
+        );
+        assert_eq!(hits(&mut distance), [1, 10]);
+    }
+
+    #[test]
+    fn has_no_hits_when_nothing_lines_up() {
+        let (first, second) = ([1, 9], [5, 9]);
+        let mut distance = DistanceHits::new(
+            HitIterator::Postings(CompressedPostings::new(&first)),
+            HitIterator::Postings(CompressedPostings::new(&second)),
+            3,
+        );
+        assert_eq!(distance.first(), Hit::End);
+    }
+
+    #[test]
+    fn next_skips_to_pairs_after_the_limit() {
+        // first: 1, 10, 20; second: 4, 13, 23.
+        let (first, second) = ([1, 9, 10], [4, 9, 10]);
+        let mut distance = DistanceHits::new(
+            HitIterator::Postings(CompressedPostings::new(&first)),
+            HitIterator::Postings(CompressedPostings::new(&second)),
+            3,
+        );
+        distance.next(Hit::At(RuneOffset(15)));
+        assert_eq!(distance.first(), Hit::At(RuneOffset(20)));
+    }
+
+    #[test]
+    fn reports_stats_of_both_iterators() {
+        let (first, second) = ([1], [4]);
+        let mut distance = DistanceHits::new(
+            HitIterator::Postings(CompressedPostings::new(&first).with_lookups(1)),
+            HitIterator::Postings(CompressedPostings::new(&second).with_lookups(2)),
+            3,
+        );
+        let mut stats = Stats::default();
+        distance.update_stats(&mut stats);
+        assert_eq!(stats.ngram_lookups, 3);
+        assert_eq!(stats.index_bytes_loaded, 2);
+    }
+}

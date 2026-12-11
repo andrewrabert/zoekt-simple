@@ -143,3 +143,168 @@ impl<'s> SubstrMatchTree<'s> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zoekt_query::Case;
+
+    use crate::match_tree::tests::{document, shard};
+    use crate::position::{ByteLen, ByteOffset};
+
+    #[test]
+    fn substring_with_an_absent_ngram_is_impossible() {
+        let (_dir, shard) = shard(vec![document("a.txt", "hello\n", &["main"])]);
+        let pattern = Arc::new(SubstrPattern::new("ZZZ", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SubstrMatchTree::new(pattern, MatchSite::Content, ngrams);
+        assert_eq!(tree.next_doc(), NextDoc::End);
+        let mut stats = Stats::default();
+        tree.update_stats(&mut stats);
+        assert_eq!(stats.ngram_lookups, 1);
+        assert!(matches!(
+            tree.into_possible(),
+            SubstrPossibility::Impossible
+        ));
+    }
+
+    #[test]
+    fn substring_with_present_ngrams_is_possible() {
+        let (_dir, shard) = shard(vec![document("a.txt", "hello\n", &["main"])]);
+        let pattern = Arc::new(SubstrPattern::new("hello", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let tree = SubstrMatchTree::new(pattern, MatchSite::Content, ngrams);
+        let SubstrPossibility::Possible(tree) = tree.into_possible() else {
+            panic!("every ngram of hello is present");
+        };
+        assert_eq!(tree.pattern().bytes(), b"hello");
+    }
+
+    #[test]
+    fn walks_the_documents_holding_the_ngrams() {
+        let (_dir, shard) = shard(vec![
+            document("a.txt", "goodbye\n", &["main"]),
+            document("b.txt", "hello\n", &["main"]),
+            document("c.txt", "nothing\n", &["main"]),
+            document("d.txt", "say hello\n", &["main"]),
+        ]);
+        let pattern = Arc::new(SubstrPattern::new("hello", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SubstrMatchTree::new(pattern, MatchSite::Content, ngrams);
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(1)));
+        tree.prepare(DocId(1));
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(3)));
+        tree.prepare(DocId(3));
+        assert_eq!(tree.next_doc(), NextDoc::End);
+    }
+
+    #[test]
+    fn verifies_candidates_against_content_at_content_cost() {
+        let (_dir, shard) = shard(vec![document("a.txt", "Hello hello HELLO\n", &["main"])]);
+        let pattern = Arc::new(SubstrPattern::new("hello", Case::Insensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SubstrMatchTree::new(pattern, MatchSite::Content, ngrams);
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(tree.current().len(), 3);
+        assert_eq!(
+            tree.matches(&mut content, Cost::Memory),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(tree.matches(&mut content, Cost::Content), MatchState::Found);
+        assert_eq!(
+            tree.current()
+                .iter()
+                .map(|c| (c.byte_offset, c.len))
+                .collect::<Vec<_>>(),
+            vec![
+                (ByteOffset(0), ByteLen(5)),
+                (ByteOffset(6), ByteLen(5)),
+                (ByteOffset(12), ByteLen(5)),
+            ]
+        );
+    }
+
+    #[test]
+    fn case_sensitive_verification_drops_other_cases() {
+        let (_dir, shard) = shard(vec![document("a.txt", "Hello hello HELLO\n", &["main"])]);
+        let pattern = Arc::new(SubstrPattern::new("hello", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SubstrMatchTree::new(pattern, MatchSite::Content, ngrams);
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(tree.matches(&mut content, Cost::Content), MatchState::Found);
+        assert_eq!(
+            tree.current()
+                .iter()
+                .map(|c| c.byte_offset)
+                .collect::<Vec<_>>(),
+            vec![ByteOffset(6)]
+        );
+        // Verified once: later costs answer from the kept candidates.
+        assert_eq!(tree.matches(&mut content, Cost::Const), MatchState::Found);
+    }
+
+    #[test]
+    fn file_name_candidates_are_verified_at_memory_cost() {
+        let (_dir, shard) = shard(vec![document("src/main.go", "package x\n", &["main"])]);
+        let pattern = Arc::new(SubstrPattern::new("main", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::FileName).unwrap();
+        let mut tree = SubstrMatchTree::new(pattern, MatchSite::FileName, ngrams);
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(
+            tree.matches(&mut content, Cost::Const),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(tree.matches(&mut content, Cost::Memory), MatchState::Found);
+        assert_eq!(
+            tree.current()
+                .iter()
+                .map(|c| (c.corpus, c.byte_offset))
+                .collect::<Vec<_>>(),
+            vec![(MatchSite::FileName, ByteOffset(4))]
+        );
+        assert_eq!(content.into_stats().files_loaded, 0);
+    }
+
+    #[test]
+    fn document_without_candidates_is_not_found_at_any_cost() {
+        let (_dir, shard) = shard(vec![
+            document("a.txt", "hello\n", &["main"]),
+            document("b.txt", "goodbye\n", &["main"]),
+        ]);
+        let pattern = Arc::new(SubstrPattern::new("hello", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SubstrMatchTree::new(pattern, MatchSite::Content, ngrams);
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(1));
+        content.set_document(DocId(1));
+        assert!(tree.current().is_empty());
+        assert_eq!(
+            tree.matches(&mut content, Cost::Const),
+            MatchState::NotFound
+        );
+    }
+
+    #[test]
+    fn document_holding_every_ngram_but_not_the_pattern_is_not_found() {
+        // abc, bcd and cda all occur, but never as "abcda".
+        let (_dir, shard) = shard(vec![document("a.txt", "abcd bcda\n", &["main"])]);
+        let pattern = Arc::new(SubstrPattern::new("abcda", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SubstrMatchTree::new(pattern, MatchSite::Content, ngrams);
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(
+            tree.matches(&mut content, Cost::Content),
+            MatchState::NotFound
+        );
+        assert!(tree.current().is_empty());
+    }
+}

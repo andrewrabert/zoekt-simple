@@ -356,4 +356,189 @@ mod tests {
             ]
         );
     }
+
+    use crate::test_support::{FakeHost, Reply};
+
+    fn http() -> reqwest::Client {
+        reqwest::Client::new()
+    }
+
+    fn sorted(targets: HashMap<String, CrawlTarget>) -> Vec<(String, CrawlTarget)> {
+        let mut targets: Vec<_> = targets.into_iter().collect();
+        targets.sort_by(|a, b| a.0.cmp(&b.0));
+        targets
+    }
+
+    #[test]
+    fn host_types_parse() {
+        assert_eq!("gitiles".parse(), Ok(HostType::Gitiles));
+        assert_eq!("cgit".parse(), Ok(HostType::Cgit));
+        assert_eq!(
+            "CGit".parse::<HostType>(),
+            Err("unknown host type \"CGit\"".to_owned())
+        );
+    }
+
+    #[test]
+    fn cgit_index_without_entries_lists_nothing() {
+        assert!(
+            CgitPage("<html></html>".to_owned())
+                .repo_entries()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn gitiles_listing_skips_gerrit_meta_projects_and_filtered_names() {
+        let host = FakeHost::start(vec![(
+            "/g/?format=JSON",
+            Reply {
+                status: 404,
+                headers: Vec::new(),
+                body: concat!(
+                    ")]}'\n{",
+                    r#""All-Users":{"name":"All-Users","clone_url":"u"},"#,
+                    r#""All-Projects":{"name":"All-Projects","clone_url":"p"},"#,
+                    r#""team/app":{"name":"team/app","clone_url":"https://g.example.com/team/app"},"#,
+                    r#""skip/me":{"name":"skip/me","clone_url":"s"},"#,
+                    r#""bare":{}"#,
+                    "}"
+                )
+                .to_owned(),
+            },
+        )])
+        .await;
+        let root: zoekt_index::GoUrl = format!("{}/g/", host.base).parse().expect("url");
+        let filter = Filter::new("", "^skip/").expect("filter");
+        let repos = HostType::Gitiles
+            .crawl(&http(), &root, &filter)
+            .await
+            .expect("crawls");
+        assert_eq!(
+            sorted(repos),
+            [
+                (
+                    "bare".to_owned(),
+                    CrawlTarget {
+                        clone_url: String::new(),
+                        web_url: format!("{}/g", host.base),
+                        web_url_type: "gitiles",
+                    }
+                ),
+                (
+                    "team/app".to_owned(),
+                    CrawlTarget {
+                        clone_url: "https://g.example.com/team/app".to_owned(),
+                        web_url: format!("{}/g/team/app", host.base),
+                        web_url_type: "gitiles",
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn gitiles_listing_that_is_not_json_is_a_parse_error() {
+        let host = FakeHost::start(Vec::new()).await;
+        let root: zoekt_index::GoUrl = format!("{}/", host.base).parse().expect("url");
+        let result = HostType::Gitiles
+            .crawl(&http(), &root, &Filter::new("", "").expect("filter"))
+            .await;
+        assert!(matches!(result, Err(GitilesError::Parse(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn cgit_crawl_reads_each_repo_page_for_its_clone_url() {
+        let host = FakeHost::start(vec![
+            (
+                "/cgit/",
+                Reply::ok(concat!(
+                    "<table>\n<tr><td class='sublevel-repo'><a title='tools/x.git' href='/cgit/tools/x.git/'>x</a></td></tr>\n",
+                    "<tr><td class='sublevel-repo'><a title='y' href='y/'>y</a></td></tr>\n",
+                    "<tr><td class='sublevel-repo'><a title='gone' href='gone/'>gone</a></td></tr>\n",
+                    "<tr><td class='sublevel-repo'><a title='skipped' href='skipped/'>s</a></td></tr>\n",
+                    "</table>"
+                )),
+            ),
+            (
+                "/cgit/tools/x.git/",
+                Reply::ok("<head>\n<link rel='vcs-git' href='https://c.example.com/tools/x.git' title='x'/>\n</head>"),
+            ),
+            (
+                "/cgit/y/",
+                Reply::ok("<link rel=\"vcs-git\"  href=\"git://c.example.com/y\"/>"),
+            ),
+        ])
+        .await;
+        let root: zoekt_index::GoUrl = format!("{}/cgit/", host.base).parse().expect("url");
+        let filter = Filter::new("", "^skipped$").expect("filter");
+        let repos = HostType::Cgit
+            .crawl(&http(), &root, &filter)
+            .await
+            .expect("crawls");
+        assert_eq!(
+            sorted(repos),
+            [
+                (
+                    "gone".to_owned(),
+                    CrawlTarget {
+                        clone_url: String::new(),
+                        web_url: format!("{}/cgit/gone/", host.base),
+                        web_url_type: "cgit",
+                    }
+                ),
+                (
+                    "tools/x".to_owned(),
+                    CrawlTarget {
+                        clone_url: "https://c.example.com/tools/x.git".to_owned(),
+                        web_url: format!("{}/cgit/tools/x.git/", host.base),
+                        web_url_type: "cgit",
+                    }
+                ),
+                (
+                    "y".to_owned(),
+                    CrawlTarget {
+                        clone_url: "git://c.example.com/y".to_owned(),
+                        web_url: format!("{}/cgit/y/", host.base),
+                        web_url_type: "cgit",
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn cgit_repo_page_without_clone_link_ends_the_crawl() {
+        let host = FakeHost::start(vec![
+            (
+                "/",
+                Reply::ok("<td class='sublevel-repo'><a title='x' href='x/'>x</a></td>"),
+            ),
+            ("/x/", Reply::ok("<html>no links</html>")),
+        ])
+        .await;
+        let root: zoekt_index::GoUrl = format!("{}/", host.base).parse().expect("url");
+        match HostType::Cgit
+            .crawl(&http(), &root, &Filter::new("", "").expect("filter"))
+            .await
+        {
+            Err(GitilesError::NoCloneLink { page }) => {
+                assert_eq!(page, format!("{}/x/", host.base))
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn cgit_index_must_be_ok() {
+        let host = FakeHost::start(Vec::new()).await;
+        let root: zoekt_index::GoUrl = format!("{}/", host.base).parse().expect("url");
+        let result = HostType::Cgit
+            .crawl(&http(), &root, &Filter::new("", "").expect("filter"))
+            .await;
+        assert!(
+            matches!(result, Err(GitilesError::Status(status)) if status == reqwest::StatusCode::NOT_FOUND),
+            "{result:?}"
+        );
+    }
 }

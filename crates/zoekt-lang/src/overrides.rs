@@ -329,3 +329,63 @@ static CLS_RULES: [Heuristic; 2] = [
 
 /// sgExtraContentHeuristics[".cls"]. (Its ".c" entry reuses go-enry's ".h" heuristics.)
 pub(crate) static CLS_HEURISTICS: Heuristics = Heuristics::new(&CLS_RULES);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::language::{AliasKey, AliasLookup};
+
+    #[test]
+    fn override_languages_are_known_to_linguist() {
+        for (extension, language) in OVERRIDE_AMBIGUOUS_EXTENSIONS {
+            assert_eq!(
+                AliasKey::from(language).linguist_language(),
+                AliasLookup::Linguist(language),
+                "{extension}"
+            );
+        }
+    }
+
+    #[test]
+    fn extension_tables_hold_dotted_extensions() {
+        let dotted = OVERRIDE_AMBIGUOUS_EXTENSIONS
+            .iter()
+            .chain(&UNSUPPORTED_BY_ENRY_EXTENSIONS)
+            .chain(&EXTRA_LANGUAGES_FOR_EXTENSIONS)
+            .map(|&(extension, _)| extension);
+        for extension in dotted {
+            assert!(
+                extension.starts_with('.') && extension.len() > 1,
+                "{extension}"
+            );
+        }
+        for extension in COMMON_BINARY_FILE_EXTENSIONS {
+            assert!(!extension.starts_with('.'), "{extension}");
+        }
+    }
+
+    #[test]
+    fn cls_heuristics_choose_tex_for_leading_comment_or_command() {
+        assert_eq!(
+            CLS_HEURISTICS.matching_languages(b"%% class file\n"),
+            vec!["TeX"]
+        );
+        assert_eq!(
+            CLS_HEURISTICS.matching_languages(b"\\NeedsTeXFormat{LaTeX2e}\n"),
+            vec!["TeX"]
+        );
+    }
+
+    #[test]
+    fn cls_heuristics_choose_apex_otherwise() {
+        assert_eq!(
+            CLS_HEURISTICS.matching_languages(b"public class A {}"),
+            vec!["Apex"]
+        );
+        assert_eq!(
+            CLS_HEURISTICS.matching_languages(b"\n% late comment"),
+            vec!["Apex"]
+        );
+        assert_eq!(CLS_HEURISTICS.matching_languages(b""), vec!["Apex"]);
+    }
+}

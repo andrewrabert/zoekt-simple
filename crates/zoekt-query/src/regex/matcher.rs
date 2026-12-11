@@ -322,3 +322,200 @@ impl Rune {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::{Scope, TextQuery};
+
+    fn regex(pattern: &str) -> GoRegex {
+        pattern.parse().unwrap()
+    }
+
+    #[test]
+    fn keeps_source_text() {
+        let re = regex("a+b");
+        assert_eq!(re.as_str(), "a+b");
+        assert_eq!(re.to_string(), "a+b");
+    }
+
+    #[test]
+    fn rejects_invalid_syntax() {
+        let err = "a(".parse::<GoRegex>().unwrap_err();
+        assert_eq!(err.code(), ErrorCode::MissingParen);
+    }
+
+    #[test]
+    fn matches_anywhere_in_haystack() {
+        assert_eq!(regex("b+").is_match(b"abbc"), MatchOutcome::Matched);
+        assert_eq!(regex("x").is_match(b"abbc"), MatchOutcome::Unmatched);
+    }
+
+    #[test]
+    fn caret_and_dollar_anchor_whole_text() {
+        assert_eq!(regex("^b").is_match(b"a\nb"), MatchOutcome::Unmatched);
+        assert_eq!(regex("a$").is_match(b"a\nb"), MatchOutcome::Unmatched);
+        assert_eq!(regex("(?m)^b").is_match(b"a\nb"), MatchOutcome::Matched);
+    }
+
+    #[test]
+    fn dot_does_not_match_newline_unless_s_flag() {
+        assert_eq!(regex("a.b").is_match(b"a\nb"), MatchOutcome::Unmatched);
+        assert_eq!(regex("(?s)a.b").is_match(b"a\nb"), MatchOutcome::Matched);
+    }
+
+    #[test]
+    fn word_boundary_is_ascii() {
+        assert_eq!(
+            regex(r"\bfoo\b").is_match(b"a foo b"),
+            MatchOutcome::Matched
+        );
+        assert_eq!(regex(r"\bfoo\b").is_match(b"afoo"), MatchOutcome::Unmatched);
+        // é is not an ASCII word character, so there is a boundary before foo.
+        assert_eq!(
+            regex(r"\bfoo").is_match("éfoo".as_bytes()),
+            MatchOutcome::Matched
+        );
+    }
+
+    #[test]
+    fn alternation_is_leftmost_first() {
+        assert_eq!(regex("a|ab").find(b"ab"), FirstMatch::At(0..1));
+    }
+
+    #[test]
+    fn non_greedy_repetition_matches_shortest() {
+        assert_eq!(regex("a+?").find(b"aaa"), FirstMatch::At(0..1));
+        assert_eq!(regex("a+").find(b"aaa"), FirstMatch::At(0..3));
+    }
+
+    #[test]
+    fn find_reports_first_match_byte_range() {
+        assert_eq!(regex("b+").find(b"abbcbb"), FirstMatch::At(1..3));
+        assert_eq!(regex("z").find(b"abc"), FirstMatch::Absent);
+    }
+
+    #[test]
+    fn find_maps_offsets_past_invalid_utf8_to_original_bytes() {
+        assert_eq!(regex("a").find(b"\xff\xfea"), FirstMatch::At(2..3));
+    }
+
+    #[test]
+    fn invalid_utf8_byte_is_one_replacement_rune() {
+        assert_eq!(regex("^.$").is_match(b"\xff"), MatchOutcome::Matched);
+        assert_eq!(regex("\u{FFFD}").find(b"a\xffb"), FirstMatch::At(1..2));
+        // A truncated multi-byte sequence is one rune per byte.
+        assert_eq!(regex("^..$").is_match(b"\xe2\x82"), MatchOutcome::Matched);
+    }
+
+    #[test]
+    fn find_all_returns_non_overlapping_matches() {
+        assert_eq!(regex("ab").find_all(b"abxabab"), [0..2, 3..5, 5..7]);
+        assert!(regex("z").find_all(b"abc").is_empty());
+    }
+
+    #[test]
+    fn find_all_skips_empty_match_right_after_a_match() {
+        assert_eq!(regex("a*").find_all(b"baaac"), [0..0, 1..4, 5..5]);
+    }
+
+    #[test]
+    fn find_all_on_empty_haystack_finds_empty_match() {
+        assert_eq!(regex("x*").find_all(b""), vec![0..0]);
+    }
+
+    #[test]
+    fn find_all_steps_over_multibyte_runes() {
+        assert_eq!(regex("").find_all("é".as_bytes()), [0..0, 2..2]);
+    }
+
+    #[test]
+    fn find_all_maps_offsets_around_invalid_utf8() {
+        assert_eq!(regex(".").find_all(b"a\xffb"), [0..1, 1..2, 2..3]);
+    }
+
+    #[test]
+    fn quote_meta_escapes_regexp_metacharacters() {
+        assert_eq!(
+            GoRegex::quote_meta(r"a.b*c(d)[e]{f}^$|+?\"),
+            r"a\.b\*c\(d\)\[e\]\{f\}\^\$\|\+\?\\"
+        );
+        assert_eq!(GoRegex::quote_meta("plain-text"), "plain-text");
+    }
+
+    #[test]
+    fn quoted_literal_matches_itself() {
+        let re = regex(&GoRegex::quote_meta("a.b"));
+        assert_eq!(re.is_match(b"a.b"), MatchOutcome::Matched);
+        assert_eq!(re.is_match(b"axb"), MatchOutcome::Unmatched);
+    }
+
+    #[test]
+    fn surrogate_literal_never_matches() {
+        let re = Regexp::parse(r"\x{D800}", Flags::PERL).unwrap();
+        let compiled = GoRegex::new(re.to_hir().to_string(), &re.to_hir()).unwrap();
+        assert_eq!(
+            compiled.is_match("\u{FFFD}".as_bytes()),
+            MatchOutcome::Unmatched
+        );
+        assert_eq!(compiled.is_match(b"\xed\xa0\x80"), MatchOutcome::Unmatched);
+    }
+
+    #[test]
+    fn case_fold_literal_matches_whole_orbit() {
+        let re = Regexp::parse("(?i)k", Flags::PERL).unwrap();
+        let compiled = GoRegex::new(String::new(), &re.to_hir()).unwrap();
+        for haystack in ["k", "K", "\u{212A}"] {
+            assert_eq!(
+                compiled.is_match(haystack.as_bytes()),
+                MatchOutcome::Matched,
+                "{haystack}"
+            );
+        }
+    }
+
+    #[test]
+    fn compiles_insensitive_query_case_folded() {
+        let TextQuery::Regexp(mut query) = TextQuery::parse("fo+", Scope::Any).unwrap() else {
+            panic!("fo+ is not a literal");
+        };
+        let insensitive = GoRegex::try_from(&query).unwrap();
+        assert_eq!(insensitive.is_match(b"FOO"), MatchOutcome::Matched);
+
+        query.case = Case::Sensitive;
+        let sensitive = GoRegex::try_from(&query).unwrap();
+        assert_eq!(sensitive.is_match(b"FOO"), MatchOutcome::Unmatched);
+        assert_eq!(sensitive.is_match(b"foo"), MatchOutcome::Matched);
+        assert_eq!(sensitive.as_str(), "(?:fo+)");
+    }
+
+    #[test]
+    fn to_hir_drops_captures() {
+        let re = Regexp::parse("(a)(?P<x>b)", Flags::PERL).unwrap();
+        assert_eq!(re.to_hir().to_string(), "(?:ab)");
+    }
+
+    #[test]
+    fn to_hir_keeps_counted_repetition() {
+        let re = Regexp::parse("a{2,5}?", Flags::PERL).unwrap();
+        assert_eq!(re.to_hir().to_string(), "a{2,5}?");
+    }
+
+    #[test]
+    fn to_hir_of_no_match_fails_everything() {
+        let re = Regexp {
+            flags: Flags::default(),
+            node: Node::NoMatch,
+        };
+        let compiled = GoRegex::new(String::new(), &re.to_hir()).unwrap();
+        assert_eq!(compiled.is_match(b""), MatchOutcome::Unmatched);
+    }
+
+    #[test]
+    fn utf8_width_follows_lead_byte() {
+        assert_eq!(Rune::utf8_width(b'a'), 1);
+        assert_eq!(Rune::utf8_width(0xC3), 2);
+        assert_eq!(Rune::utf8_width(0xE2), 3);
+        assert_eq!(Rune::utf8_width(0xF0), 4);
+    }
+}

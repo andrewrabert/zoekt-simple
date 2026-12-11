@@ -34,3 +34,28 @@ pub enum BuildError {
         source: Arc<std::io::Error>,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn displays_build_errors() {
+        assert_eq!(
+            BuildError::MissingName.to_string(),
+            "repository name is required"
+        );
+        assert_eq!(
+            BuildError::OldShardPaths {
+                shard: ShardPath::from(std::path::PathBuf::from("/idx/r_v16.00000.zoekt")),
+                source: Arc::new(std::io::Error::other("denied")),
+            }
+            .to_string(),
+            "find old shard paths for /idx/r_v16.00000.zoekt"
+        );
+        assert_eq!(
+            BuildError::Shard(Arc::new(ShardBuildError::TooManyBranches)).to_string(),
+            "too many branches"
+        );
+    }
+}

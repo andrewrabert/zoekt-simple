@@ -42,3 +42,34 @@ impl HitIterator<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::corpus::RuneOffset;
+
+    #[test]
+    fn dispatches_to_nested_iterators() {
+        // Merged postings 1, 10 and 5; distance partner at 4, 13.
+        let (left_a, left_b, right) = ([1, 9], [5], [4, 9]);
+        let first = HitIterator::Merged(MergedHits::new(
+            vec![
+                HitIterator::Postings(CompressedPostings::new(&left_a)),
+                HitIterator::Postings(CompressedPostings::new(&left_b)),
+            ],
+            2,
+        ));
+        let second = HitIterator::Postings(CompressedPostings::new(&right));
+        let mut iter = HitIterator::Distance(Box::new(DistanceHits::new(first, second, 3)));
+        assert_eq!(iter.first(), Hit::At(RuneOffset(1)));
+        iter.next(Hit::At(RuneOffset(1)));
+        assert_eq!(iter.first(), Hit::At(RuneOffset(10)));
+        iter.next(Hit::At(RuneOffset(10)));
+        assert_eq!(iter.first(), Hit::End);
+
+        let mut stats = Stats::default();
+        iter.update_stats(&mut stats);
+        assert_eq!(stats.ngram_lookups, 2);
+    }
+}

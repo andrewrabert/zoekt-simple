@@ -28,3 +28,35 @@ impl Display for Branch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn displays_substring_branch_with_colon() {
+        let branch = Branch {
+            pattern: "main".to_owned(),
+            matching: BranchMatch::Substring,
+        };
+        assert_eq!(branch.to_string(), r#"branch:"main""#);
+    }
+
+    #[test]
+    fn displays_exact_branch_with_equals() {
+        let branch = Branch {
+            pattern: "release/v1".to_owned(),
+            matching: BranchMatch::Exact,
+        };
+        assert_eq!(branch.to_string(), r#"branch="release/v1""#);
+    }
+
+    #[test]
+    fn quotes_special_characters_in_pattern() {
+        let branch = Branch {
+            pattern: "a\"b".to_owned(),
+            matching: BranchMatch::Substring,
+        };
+        assert_eq!(branch.to_string(), r#"branch:"a\"b""#);
+    }
+}

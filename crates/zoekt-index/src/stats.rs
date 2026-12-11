@@ -69,3 +69,89 @@ impl Stats {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(base: usize) -> Stats {
+        Stats {
+            content_bytes_loaded: base as u64,
+            index_bytes_loaded: base as u64 + 1,
+            crashes: base + 2,
+            duration: NanoDuration(base as i64 + 3),
+            file_count: base + 4,
+            shard_files_considered: base + 5,
+            files_considered: base + 6,
+            files_loaded: base + 7,
+            files_skipped: base + 8,
+            files_skipped_due_to_cancellation: base + 9,
+            shards_scanned: base + 10,
+            shards_skipped: base + 11,
+            shards_skipped_filter: base + 12,
+            match_count: base + 13,
+            ngram_matches: base + 14,
+            ngram_lookups: base + 15,
+            wait: NanoDuration(base as i64 + 16),
+            match_tree_construction: NanoDuration(base as i64 + 17),
+            match_tree_search: NanoDuration(base as i64 + 18),
+            regexps_considered: base + 19,
+            flush_reason: FlushReason::None,
+        }
+    }
+
+    #[test]
+    fn adds_every_counter_but_not_duration() {
+        let mut total = sample(100);
+        total.add(&sample(1000));
+        assert_eq!(
+            total,
+            Stats {
+                content_bytes_loaded: 1100,
+                index_bytes_loaded: 1102,
+                crashes: 1104,
+                duration: NanoDuration(103),
+                file_count: 1108,
+                shard_files_considered: 1110,
+                files_considered: 1112,
+                files_loaded: 1114,
+                files_skipped: 1116,
+                files_skipped_due_to_cancellation: 1118,
+                shards_scanned: 1120,
+                shards_skipped: 1122,
+                shards_skipped_filter: 1124,
+                match_count: 1126,
+                ngram_matches: 1128,
+                ngram_lookups: 1130,
+                wait: NanoDuration(1132),
+                match_tree_construction: NanoDuration(1134),
+                match_tree_search: NanoDuration(1136),
+                regexps_considered: 1138,
+                flush_reason: FlushReason::None,
+            }
+        );
+    }
+
+    #[test]
+    fn byte_counters_wrap_like_go() {
+        let mut total = Stats {
+            content_bytes_loaded: u64::MAX,
+            index_bytes_loaded: u64::MAX,
+            ..Stats::default()
+        };
+        total.add(&Stats {
+            content_bytes_loaded: 2,
+            index_bytes_loaded: 1,
+            ..Stats::default()
+        });
+        assert_eq!(total.content_bytes_loaded, 1);
+        assert_eq!(total.index_bytes_loaded, 0);
+    }
+
+    #[test]
+    fn adding_default_stats_changes_nothing() {
+        let mut total = sample(7);
+        total.add(&Stats::default());
+        assert_eq!(total, sample(7));
+    }
+}

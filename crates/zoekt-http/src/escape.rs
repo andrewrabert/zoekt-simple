@@ -308,3 +308,183 @@ impl fmt::Display for JsValue {
         write!(f, " {} ", self.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn escape(escaper: Escaper, text: &[u8]) -> Vec<u8> {
+        restore_raw_bytes(escaper.apply(text).to_string())
+    }
+
+    #[test]
+    fn html_escapes_markup_quotes_and_plus() {
+        assert_eq!(
+            escape(Escaper::Html, b"<a href=\"x\">&'+ b</a>"),
+            b"&lt;a href=&#34;x&#34;&gt;&amp;&#39;&#43; b&lt;/a&gt;"
+        );
+    }
+
+    #[test]
+    fn html_replaces_nul_with_replacement_character() {
+        assert_eq!(escape(Escaper::Html, b"a\0b"), "a\u{FFFD}b".as_bytes());
+    }
+
+    #[test]
+    fn html_keeps_unicode_text() {
+        assert_eq!(
+            escape(Escaper::Html, "héllo ✓".as_bytes()),
+            "héllo ✓".as_bytes()
+        );
+    }
+
+    #[test]
+    fn html_copies_invalid_utf8_bytes_through() {
+        assert_eq!(escape(Escaper::Html, b"a\xffb\xc3<"), b"a\xffb\xc3&lt;");
+    }
+
+    #[test]
+    fn unquoted_attribute_of_empty_text_is_the_failsafe() {
+        assert_eq!(escape(Escaper::HtmlUnquotedAttr, b""), b"ZgotmplZ");
+    }
+
+    #[test]
+    fn unquoted_attribute_escapes_whitespace_and_separators() {
+        assert_eq!(
+            escape(Escaper::HtmlUnquotedAttr, b"a b=c\t\x60d\n\0"),
+            b"a&#32;b&#61;c&#9;&#96;d&#10;&#xfffd;"
+        );
+    }
+
+    #[test]
+    fn unquoted_attribute_escapes_noncharacters_as_hex_entities() {
+        assert_eq!(
+            escape(Escaper::HtmlUnquotedAttr, "\u{FDD0}\u{FFFE}".as_bytes()),
+            b"&#xfdd0;&#xfffe;"
+        );
+    }
+
+    #[test]
+    fn unquoted_attribute_escapes_invalid_utf8_as_replacement_entity() {
+        assert_eq!(escape(Escaper::HtmlUnquotedAttr, b"x\xff"), b"x&#xfffd;");
+    }
+
+    #[test]
+    fn js_string_escapes_quotes_markup_and_slashes() {
+        assert_eq!(
+            escape(Escaper::JsString, b"a\"b'c</script>\\\x60&+"),
+            b"a\\u0022b\\u0027c\\u003c\\/script\\u003e\\\\\\u0060\\u0026\\u002b"
+        );
+    }
+
+    #[test]
+    fn js_string_escapes_control_characters() {
+        assert_eq!(
+            escape(Escaper::JsString, b"\t\n\x0c\r\x01\x1f"),
+            b"\\t\\n\\f\\r\\u0001\\u001f"
+        );
+    }
+
+    #[test]
+    fn js_string_escapes_line_and_paragraph_separators() {
+        assert_eq!(
+            escape(Escaper::JsStringInAttr, "\u{2028}\u{2029}".as_bytes()),
+            b"\\u2028\\u2029"
+        );
+    }
+
+    #[test]
+    fn js_string_copies_invalid_utf8_through() {
+        assert_eq!(escape(Escaper::JsString, b"\xfe"), b"\xfe");
+    }
+
+    #[test]
+    fn url_part_percent_encodes_everything_but_unreserved() {
+        assert_eq!(
+            escape(Escaper::UrlPartInAttr, "a b&c/d?e=é-._~%41".as_bytes()),
+            b"a%20b%26c%2fd%3fe%3d%c3%a9-._~%2541"
+        );
+    }
+
+    #[test]
+    fn whole_url_keeps_reserved_characters_and_html_escapes_ampersands() {
+        assert_eq!(
+            escape(Escaper::UrlInAttr, b"https://x.com/a b?q=1&r=%41"),
+            b"https://x.com/a%20b?q=1&amp;r=%41"
+        );
+    }
+
+    #[test]
+    fn whole_url_escapes_an_invalid_percent_sequence() {
+        assert_eq!(escape(Escaper::UrlInAttr, b"/a%zz%4"), b"/a%25zz%254");
+    }
+
+    #[test]
+    fn whole_url_with_unsafe_scheme_becomes_failsafe() {
+        assert_eq!(
+            escape(Escaper::UrlInAttr, b"javascript:alert(1)"),
+            b"#ZgotmplZ"
+        );
+        assert_eq!(
+            escape(Escaper::UrlInAttr, b"data:text/html,x"),
+            b"#ZgotmplZ"
+        );
+    }
+
+    #[test]
+    fn whole_url_schemes_compare_case_insensitively() {
+        assert_eq!(escape(Escaper::UrlInAttr, b"HTTPS://x"), b"HTTPS://x");
+        assert_eq!(escape(Escaper::UrlInAttr, b"MailTo:a@b"), b"MailTo:a@b");
+    }
+
+    #[test]
+    fn whole_url_scheme_folds_long_s() {
+        assert_eq!(
+            escape(Escaper::UrlInAttr, "httpſ://x".as_bytes()),
+            b"http%c5%bf://x"
+        );
+    }
+
+    #[test]
+    fn whole_url_with_slash_before_colon_has_no_scheme() {
+        assert_eq!(escape(Escaper::UrlInAttr, b"/a:b"), b"/a:b");
+        assert_eq!(escape(Escaper::UrlInAttr, b"relative"), b"relative");
+    }
+
+    #[test]
+    fn js_value_is_padded_with_spaces() {
+        assert_eq!(JsValue(5).to_string(), " 5 ");
+        assert_eq!(JsValue(-12).to_string(), " -12 ");
+    }
+
+    #[test]
+    fn rendering_without_markers_is_unchanged() {
+        assert_eq!(
+            restore_raw_bytes("plain ✓".to_owned()),
+            "plain ✓".as_bytes()
+        );
+    }
+
+    #[test]
+    fn marker_followed_by_other_character_is_kept() {
+        let rendered = format!("{RAW_BYTE_MARK}a");
+        assert_eq!(restore_raw_bytes(rendered.clone()), rendered.as_bytes());
+    }
+
+    #[test]
+    fn trailing_marker_is_kept() {
+        let rendered = format!("x{RAW_BYTE_MARK}");
+        assert_eq!(restore_raw_bytes(rendered.clone()), rendered.as_bytes());
+    }
+
+    #[test]
+    fn every_byte_value_survives_a_marker_round_trip() {
+        for byte in 0..=u8::MAX {
+            let marker = format!(
+                "{RAW_BYTE_MARK}{}",
+                char::from_u32(RAW_BYTE_BASE + u32::from(byte)).unwrap()
+            );
+            assert_eq!(restore_raw_bytes(marker), [byte]);
+        }
+    }
+}

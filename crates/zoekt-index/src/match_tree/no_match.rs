@@ -19,3 +19,28 @@ impl NoMatchTree {
         self.ngram_lookups = 0;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_its_ngram_lookups_only_once() {
+        let mut tree = NoMatchTree::new(3);
+        let mut stats = Stats {
+            ngram_lookups: 2,
+            ..Stats::default()
+        };
+        tree.update_stats(&mut stats);
+        assert_eq!(stats.ngram_lookups, 5);
+        tree.update_stats(&mut stats);
+        assert_eq!(stats.ngram_lookups, 5);
+    }
+
+    #[test]
+    fn constant_no_match_reports_no_lookups() {
+        let mut stats = Stats::default();
+        NoMatchTree::default().update_stats(&mut stats);
+        assert_eq!(stats.ngram_lookups, 0);
+    }
+}

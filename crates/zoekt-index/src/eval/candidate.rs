@@ -293,3 +293,232 @@ impl CandidateMatch {
         pieces
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use zoekt_query::Case;
+
+    use super::*;
+
+    fn candidate(corpus: MatchSite, offset: u32, len: u32) -> CandidateMatch {
+        CandidateMatch {
+            source: MatchSource::Regexp,
+            corpus,
+            rune_offset: RuneOffset(offset),
+            byte_offset: ByteOffset(offset),
+            len: ByteLen(len),
+            symbol: SectionOverlap::Outside,
+            weight: ScoreWeight::One,
+        }
+    }
+
+    fn spans(pieces: &[CandidateMatch]) -> Vec<(u32, u32)> {
+        pieces.iter().map(|m| (m.byte_offset.0, m.len.0)).collect()
+    }
+
+    #[test]
+    fn term_is_the_lowercased_pattern() {
+        let pattern = SubstrPattern::new("FooBar", Case::Sensitive);
+        assert_eq!(pattern.bytes(), b"FooBar");
+        assert_eq!(pattern.term(), b"foobar");
+        assert_eq!(pattern.case(), Case::Sensitive);
+    }
+
+    #[test]
+    fn term_lowercases_non_ascii_runes() {
+        let pattern = SubstrPattern::new("ÄÖÜ", Case::Insensitive);
+        assert_eq!(pattern.term(), "äöü".as_bytes());
+        assert_eq!(pattern.rune_count(), 3);
+    }
+
+    #[test]
+    fn file_name_pattern_keeps_case_and_is_case_insensitive() {
+        let pattern = SubstrPattern::file_name(b"Dir/Main.go");
+        assert_eq!(pattern.bytes(), b"Dir/Main.go");
+        assert_eq!(pattern.term(), b"Dir/Main.go");
+        assert_eq!(pattern.case(), Case::Insensitive);
+    }
+
+    #[test]
+    fn rune_count_counts_invalid_bytes_as_one_rune_each() {
+        assert_eq!(SubstrPattern::file_name(b"a\xff\xfeb").rune_count(), 4);
+        assert_eq!(SubstrPattern::new("aé€", Case::Sensitive).rune_count(), 3);
+    }
+
+    #[test]
+    fn case_sensitive_match_requires_identical_bytes() {
+        let pattern = SubstrPattern::new("Foo", Case::Sensitive);
+        assert_eq!(
+            pattern
+                .match_at(b"xFoo", ByteOffset(1), MatchSite::Content)
+                .unwrap(),
+            SubstrAt::Match(ByteLen(3))
+        );
+        assert_eq!(
+            pattern
+                .match_at(b"xfoo", ByteOffset(1), MatchSite::Content)
+                .unwrap(),
+            SubstrAt::Mismatch
+        );
+    }
+
+    #[test]
+    fn case_sensitive_match_running_past_the_corpus_is_corrupt() {
+        let pattern = SubstrPattern::new("Foo", Case::Sensitive);
+        let err = pattern
+            .match_at(b"xFoo", ByteOffset(2), MatchSite::FileName)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CorruptIndex::CaseSensitiveSpan {
+                corpus: MatchSite::FileName,
+                start: 2,
+                end: 5,
+                size: ByteLen(4),
+            }
+        ));
+    }
+
+    #[test]
+    fn offset_past_the_corpus_is_corrupt() {
+        for case in [Case::Sensitive, Case::Insensitive] {
+            let err = SubstrPattern::new("a", case)
+                .match_at(b"abc", ByteOffset(4), MatchSite::Content)
+                .unwrap_err();
+            assert!(matches!(
+                err,
+                CorruptIndex::MatchPastEnd {
+                    corpus: MatchSite::Content,
+                    offset: ByteOffset(4),
+                    size: ByteLen(3),
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn case_insensitive_match_ignores_ascii_case() {
+        let pattern = SubstrPattern::new("foo", Case::Insensitive);
+        assert_eq!(
+            pattern
+                .match_at(b"xFOO!", ByteOffset(1), MatchSite::Content)
+                .unwrap(),
+            SubstrAt::Match(ByteLen(3))
+        );
+        assert_eq!(
+            pattern
+                .match_at(b"xFOx!", ByteOffset(1), MatchSite::Content)
+                .unwrap(),
+            SubstrAt::Mismatch
+        );
+    }
+
+    #[test]
+    fn case_insensitive_match_folds_latin1_letters() {
+        let pattern = SubstrPattern::new("éa", Case::Insensitive);
+        assert_eq!(
+            pattern
+                .match_at("ÉA".as_bytes(), ByteOffset(0), MatchSite::Content)
+                .unwrap(),
+            SubstrAt::Match(ByteLen(3))
+        );
+    }
+
+    #[test]
+    fn kelvin_sign_folds_to_k_and_reports_its_corpus_length() {
+        let pattern = SubstrPattern::new("k", Case::Insensitive);
+        assert_eq!(
+            pattern
+                .match_at("\u{212a}".as_bytes(), ByteOffset(0), MatchSite::Content)
+                .unwrap(),
+            SubstrAt::Match(ByteLen(3))
+        );
+    }
+
+    #[test]
+    fn case_insensitive_mismatch_of_unrelated_runes() {
+        let pattern = SubstrPattern::new("é", Case::Insensitive);
+        assert_eq!(
+            pattern
+                .match_at("ü!".as_bytes(), ByteOffset(0), MatchSite::Content)
+                .unwrap(),
+            SubstrAt::Mismatch
+        );
+    }
+
+    #[test]
+    fn case_insensitive_match_cut_off_by_the_corpus_end_is_corrupt() {
+        let pattern = SubstrPattern::new("foo", Case::Insensitive);
+        let err = pattern
+            .match_at(b"xFO", ByteOffset(1), MatchSite::Content)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CorruptIndex::CaseInsensitiveTruncated {
+                corpus: MatchSite::Content,
+                offset: ByteOffset(1),
+                size: ByteLen(3),
+            }
+        ));
+    }
+
+    #[test]
+    fn case_insensitive_mismatch_with_too_few_runes_left_is_corrupt() {
+        let pattern = SubstrPattern::new("foo", Case::Insensitive);
+        assert!(matches!(
+            pattern.match_at(b"xa", ByteOffset(1), MatchSite::Content),
+            Err(CorruptIndex::CaseInsensitiveTruncated { .. })
+        ));
+    }
+
+    #[test]
+    fn end_is_offset_plus_length() {
+        assert_eq!(candidate(MatchSite::Content, 3, 4).end(), ByteOffset(7));
+    }
+
+    #[test]
+    fn file_name_matches_order_before_content_matches() {
+        let name = candidate(MatchSite::FileName, 9, 1);
+        let content = candidate(MatchSite::Content, 0, 1);
+        assert_eq!(name.offset_order(&content), Ordering::Less);
+        assert_eq!(content.offset_order(&name), Ordering::Greater);
+    }
+
+    #[test]
+    fn matches_order_by_offset_then_longest_first() {
+        let early = candidate(MatchSite::Content, 1, 2);
+        let late = candidate(MatchSite::Content, 5, 2);
+        let long = candidate(MatchSite::Content, 5, 6);
+        assert_eq!(early.offset_order(&late), Ordering::Less);
+        assert_eq!(long.offset_order(&late), Ordering::Less);
+        assert_eq!(late.offset_order(&long), Ordering::Greater);
+        assert_eq!(late.offset_order(&late.clone()), Ordering::Equal);
+    }
+
+    #[test]
+    fn split_on_newlines_drops_newlines_and_empty_pieces() {
+        let text = b"ab\ncd\n\nef";
+        let pieces = candidate(MatchSite::Content, 1, 7).split_on_newlines(text);
+        assert_eq!(spans(&pieces), vec![(1, 1), (3, 2), (7, 1)]);
+    }
+
+    #[test]
+    fn split_on_newlines_trims_a_trailing_newline() {
+        let pieces = candidate(MatchSite::Content, 0, 3).split_on_newlines(b"ab\ncd");
+        assert_eq!(spans(&pieces), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn split_on_newlines_of_only_newlines_is_empty() {
+        let pieces = candidate(MatchSite::Content, 2, 2).split_on_newlines(b"ab\n\ncd");
+        assert!(pieces.is_empty());
+    }
+
+    #[test]
+    fn split_on_newlines_keeps_a_single_line_match_whole() {
+        let m = candidate(MatchSite::Content, 3, 2);
+        let pieces = m.split_on_newlines(b"ab\ncd\n");
+        assert_eq!(spans(&pieces), vec![(3, 2)]);
+        assert_eq!(pieces[0].rune_offset, m.rune_offset);
+    }
+}

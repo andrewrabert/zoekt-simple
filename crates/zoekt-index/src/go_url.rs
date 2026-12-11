@@ -990,3 +990,322 @@ impl fmt::Display for GoUrl {
         f.write_str(&buf)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(raw: &str) -> GoUrl {
+        raw.parse().unwrap_or_else(|err| panic!("{raw:?}: {err}"))
+    }
+
+    fn parse_error(raw: &str) -> GoUrlErrorKind {
+        raw.parse::<GoUrl>().unwrap_err().kind
+    }
+
+    #[test]
+    fn parses_url_components() {
+        let url = parse("http://u:p%40@h:8080/a%20b?x=1#a%20b");
+        assert_eq!(url.scheme(), "http");
+        assert_eq!(url.host(), "h:8080");
+        assert_eq!(url.hostname(), "h");
+        assert_eq!(url.path(), "/a b");
+        assert_eq!(url.raw_query, "x=1");
+        assert_eq!(url.fragment, "a b");
+        assert_eq!(
+            url.user(),
+            &UrlUser::User(UserInfo {
+                username: "u".to_owned(),
+                password: Password::Set("p@".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn prints_parsed_urls_as_go_does() {
+        for (raw, printed) in [
+            (
+                "http://u:p%40@h/a%20b?x=1#a%20b",
+                "http://u:p%40@h/a%20b?x=1#a%20b",
+            ),
+            ("file:///tmp/x", "file:///tmp/x"),
+            ("http:/x", "http:/x"),
+            ("http://h/p?", "http://h/p?"),
+            ("mailto:x@y", "mailto:x@y"),
+            ("*", "*"),
+            (
+                "http://[fe80::1%25en0]:8080/",
+                "http://[fe80::1%25en0]:8080/",
+            ),
+            ("ssh://a:b:80/x", "ssh://a:b:80/x"),
+            ("//host/p", "//host/p"),
+            ("/a/b?q#f", "/a/b?q#f"),
+            ("http://h/a%2Fb", "http://h/a%2Fb"),
+            ("HTTP://H/x", "http://H/x"),
+            ("http://h", "http://h"),
+            ("a/b:c", "a/b:c"),
+            ("http://h/#frag!()*", "http://h/#frag!()*"),
+            ("http:%2F%2Fx", "http:%2F%2Fx"),
+            ("http://h?%zz", "http://h?%zz"),
+        ] {
+            assert_eq!(parse(raw).to_string(), printed, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn keeps_raw_path_only_when_it_differs_from_default_escaping() {
+        let escaped_slash = parse("http://h/a%2Fb");
+        assert_eq!(escaped_slash.path(), "/a/b");
+        assert_eq!(escaped_slash.raw_path, "/a%2Fb");
+        assert_eq!(parse("http://h/a%20b").raw_path, "");
+    }
+
+    #[test]
+    fn rootless_path_after_scheme_is_opaque() {
+        let url = parse("mailto:x@y");
+        assert_eq!(url.opaque, "x@y");
+        assert_eq!(url.path(), "");
+        assert_eq!(url.host(), "");
+    }
+
+    #[test]
+    fn hostname_strips_port_and_ipv6_brackets() {
+        assert_eq!(
+            parse("http://[fe80::1%25en0]:8080/").hostname(),
+            "fe80::1%en0"
+        );
+        assert_eq!(parse("http://[::1]/").hostname(), "::1");
+        assert_eq!(parse("http://h:/").hostname(), "h");
+        assert_eq!(parse("ssh://a:b:80/x").hostname(), "a:b");
+    }
+
+    #[test]
+    fn colons_in_host_are_strict_only_for_http_and_https() {
+        assert_eq!(
+            parse_error("http://a:b:80"),
+            GoUrlErrorKind::InvalidPort(":b:80".to_owned())
+        );
+        assert_eq!(
+            parse_error("https://a:b:80"),
+            GoUrlErrorKind::InvalidPort(":b:80".to_owned())
+        );
+        assert_eq!(parse("ssh://a:b:80/x").host(), "a:b:80");
+    }
+
+    #[test]
+    fn rejects_malformed_urls_with_go_error_kinds() {
+        for (raw, kind) in [
+            ("://x", GoUrlErrorKind::MissingProtocolScheme),
+            ("1a:b", GoUrlErrorKind::FirstPathSegmentColon),
+            ("http://a\x01", GoUrlErrorKind::InvalidControlCharacter),
+            ("http://a\x7f", GoUrlErrorKind::InvalidControlCharacter),
+            (
+                "http://host:abc",
+                GoUrlErrorKind::InvalidPort(":abc".to_owned()),
+            ),
+            ("http://[::1", GoUrlErrorKind::MissingIpv6Bracket),
+            ("http://a[::1]", GoUrlErrorKind::InvalidIpLiteral),
+            ("http://[1.2.3.4]", GoUrlErrorKind::InvalidIpLiteral),
+            ("http://[zz]", GoUrlErrorKind::InvalidHost("zz".to_owned())),
+            (
+                "http://[fe80::1%25]/",
+                GoUrlErrorKind::InvalidHost("fe80::1%".to_owned()),
+            ),
+            ("http://us er@host", GoUrlErrorKind::InvalidUserinfo),
+            (
+                "http://host/%zz",
+                GoUrlErrorKind::InvalidEscape("%zz".to_owned()),
+            ),
+            (
+                "http://host/%4",
+                GoUrlErrorKind::InvalidEscape("%4".to_owned()),
+            ),
+            (
+                "http://ho st",
+                GoUrlErrorKind::InvalidHostCharacter(" ".to_owned()),
+            ),
+            (
+                "http://h/#%zz",
+                GoUrlErrorKind::InvalidEscape("%zz".to_owned()),
+            ),
+            (
+                "http://h%41/",
+                GoUrlErrorKind::InvalidEscape("%41".to_owned()),
+            ),
+        ] {
+            assert_eq!(parse_error(raw), kind, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn error_names_reference_without_fragment_unless_fragment_failed() {
+        let host_error = "http://ho st#frag".parse::<GoUrl>().unwrap_err();
+        assert_eq!(host_error.url(), "http://ho st");
+        let fragment_error = "http://h/#%zz".parse::<GoUrl>().unwrap_err();
+        assert_eq!(fragment_error.url(), "http://h/#%zz");
+        assert_eq!(fragment_error.to_string(), "parse URL \"http://h/#%zz\"");
+    }
+
+    #[test]
+    fn go_error_text_matches_net_url_messages() {
+        assert_eq!(
+            GoUrlErrorKind::InvalidControlCharacter.go_text(),
+            "net/url: invalid control character in URL"
+        );
+        assert_eq!(
+            GoUrlErrorKind::InvalidUserinfo.go_text(),
+            "net/url: invalid userinfo"
+        );
+        assert_eq!(
+            GoUrlErrorKind::MissingProtocolScheme.go_text(),
+            "missing protocol scheme"
+        );
+        assert_eq!(
+            GoUrlErrorKind::InvalidPort(":abc".to_owned()).go_text(),
+            "invalid port \":abc\" after host"
+        );
+        assert_eq!(
+            GoUrlErrorKind::InvalidEscape("%zz".to_owned()).go_text(),
+            "invalid URL escape \"%zz\""
+        );
+    }
+
+    #[test]
+    fn resolves_rfc_3986_reference_examples() {
+        let base = parse("http://a/b/c/d;p?q");
+        for (reference, resolved) in [
+            ("g", "http://a/b/c/g"),
+            ("./g", "http://a/b/c/g"),
+            ("g/", "http://a/b/c/g/"),
+            ("/g", "http://a/g"),
+            ("//g", "http://g"),
+            ("?y", "http://a/b/c/d;p?y"),
+            ("g?y", "http://a/b/c/g?y"),
+            ("#s", "http://a/b/c/d;p?q#s"),
+            ("g#s", "http://a/b/c/g#s"),
+            ("", "http://a/b/c/d;p?q"),
+            (".", "http://a/b/c/"),
+            ("./", "http://a/b/c/"),
+            ("..", "http://a/b/"),
+            ("../", "http://a/b/"),
+            ("../g", "http://a/b/g"),
+            ("../..", "http://a/"),
+            ("../../g", "http://a/g"),
+            ("../../../g", "http://a/g"),
+            ("/./g", "http://a/g"),
+            ("g.", "http://a/b/c/g."),
+            ("..g", "http://a/b/c/..g"),
+            ("./../g", "http://a/b/g"),
+            ("g/./h", "http://a/b/c/g/h"),
+            ("g/../h", "http://a/b/c/h"),
+            ("mailto:x", "mailto:x"),
+        ] {
+            assert_eq!(
+                base.parse_relative(reference).unwrap().to_string(),
+                resolved,
+                "{reference:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_relative_propagates_reference_parse_errors() {
+        let base = parse("http://a/b");
+        assert_eq!(
+            base.parse_relative("http://ho st").unwrap_err().kind(),
+            &GoUrlErrorKind::InvalidHostCharacter(" ".to_owned())
+        );
+    }
+
+    #[test]
+    fn join_path_appends_escaped_elements_and_cleans() {
+        let join = |base: &str, elems: &[&str]| parse(base).join_path(elems).unwrap().to_string();
+        assert_eq!(join("https://h/a", &["b", "c/"]), "https://h/a/b/c/");
+        assert_eq!(join("https://h/a/", &["../x"]), "https://h/x");
+        assert_eq!(join("a/b", &[".."]), "a");
+        assert_eq!(join("https://h", &["x y", "z"]), "https://h/x%20y/z");
+        assert_eq!(join("https://h/a", &["b%2Fc"]), "https://h/a/b%2Fc");
+    }
+
+    #[test]
+    fn join_path_rejects_invalid_escape_in_element() {
+        let err = parse("https://h/a").join_path(&["%zz"]).unwrap_err();
+        assert_eq!(err.kind(), &GoUrlErrorKind::InvalidEscape("%zz".to_owned()));
+        assert_eq!(err.url(), "/a/%zz");
+    }
+
+    #[test]
+    fn join_segments_skips_empty_elements_and_cleans() {
+        assert_eq!(GoUrl::join_segments(&["", ""]), "");
+        assert_eq!(GoUrl::join_segments(&["a", "", "b"]), "a/b");
+        assert_eq!(GoUrl::join_segments(&["host", "/path/"]), "host/path");
+        assert_eq!(GoUrl::join_segments(&["", "/x"]), "/x");
+    }
+
+    #[test]
+    fn clean_path_follows_go_path_clean() {
+        for (path, cleaned) in [
+            ("", "."),
+            ("./", "."),
+            ("a/../../b", "../b"),
+            ("/../a", "/a"),
+            ("a//b/./c/", "a/b/c"),
+            ("/", "/"),
+            ("../../x", "../../x"),
+            ("a/b/..", "a"),
+        ] {
+            assert_eq!(GoUrl::clean_path(path), cleaned, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn builders_replace_single_components() {
+        let url = parse("http://user@h/old?x")
+            .with_scheme("https".to_owned())
+            .with_path("/new path".to_owned())
+            .with_raw_query("y=2".to_owned());
+        assert_eq!(url.to_string(), "https://user@h/new%20path?y=2");
+        assert_eq!(url.without_user().to_string(), "https://h/new%20path?y=2");
+        let with_user = url.with_user(UserInfo::new("me".to_owned(), "secret".to_owned()));
+        assert_eq!(with_user.to_string(), "https://me:secret@h/new%20path?y=2");
+    }
+
+    #[test]
+    fn with_path_ignores_stale_raw_path() {
+        let url = parse("http://h/a%2Fb").with_path("/c".to_owned());
+        assert_eq!(url.to_string(), "http://h/c");
+    }
+
+    #[test]
+    fn userinfo_escapes_reserved_characters() {
+        let user = UserInfo::new("a b".to_owned(), "c:d/@?".to_owned());
+        assert_eq!(user.to_string(), "a%20b:c%3Ad%2F%40%3F");
+        assert_eq!(user.username(), "a b");
+        assert_eq!(user.password(), &Password::Set("c:d/@?".to_owned()));
+    }
+
+    #[test]
+    fn username_without_password_prints_no_colon() {
+        let url = parse("ssh://git@host/repo");
+        assert_eq!(
+            url.user(),
+            &UrlUser::User(UserInfo {
+                username: "git".to_owned(),
+                password: Password::Unset,
+            })
+        );
+        assert_eq!(url.to_string(), "ssh://git@host/repo");
+    }
+
+    #[test]
+    fn first_segment_with_colon_is_prefixed_when_printed() {
+        let url = GoUrl::default().with_path("a:b/c".to_owned());
+        assert_eq!(url.to_string(), "./a:b/c");
+    }
+
+    #[test]
+    fn empty_host_path_starting_with_double_slash_escapes_first_slash() {
+        let url = parse("http:/x").with_path("//y".to_owned());
+        assert_eq!(url.to_string(), "http:%2F/y");
+    }
+}

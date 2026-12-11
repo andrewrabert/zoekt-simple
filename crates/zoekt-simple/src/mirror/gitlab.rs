@@ -774,4 +774,263 @@ mod tests {
         assert_eq!(RateLimiter::Unconfigured.reserve(now), Duration::ZERO);
         assert_eq!(RateLimiter::Unlimited.reserve(now), Duration::ZERO);
     }
+
+    use crate::test_support::{FakeHost, Reply};
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: GitLabArgs,
+    }
+
+    fn args(argv: &[&str]) -> GitLabArgs {
+        <Cli as clap::Parser>::try_parse_from(
+            ["gitlab", "--dest", "/data"]
+                .into_iter()
+                .chain(argv.iter().copied()),
+        )
+        .expect("parses")
+        .args
+    }
+
+    fn client(url: &str) -> GitLabClient {
+        GitLabClient::new(&url.parse().expect("url"), Secret::from("glpat".to_owned()))
+    }
+
+    const PROJECT: &str = r#"{
+        "id": 42,
+        "default_branch": "main",
+        "namespace": {"kind": "group", "full_path": "acme"},
+        "name_with_namespace": "Acme / Widget",
+        "path_with_namespace": "acme/widget",
+        "http_url_to_repo": "https://gitlab.example.com/acme/widget.git",
+        "web_url": "https://gitlab.example.com/acme/widget",
+        "star_count": 5,
+        "forks_count": 2,
+        "archived": true,
+        "forked_from_project": {"id": 1},
+        "visibility": "internal"
+    }"#;
+
+    fn project(json: &str) -> GitLabProjectView {
+        GitLabProjectView::from(serde_json::from_str::<GitLabProject>(json).expect("project"))
+    }
+
+    fn expected(pairs: &[(&'static str, &str)]) -> GitSettings {
+        let mut settings = GitSettings::default();
+        for (key, value) in pairs {
+            settings.set(key, (*value).to_owned());
+        }
+        settings
+    }
+
+    #[test]
+    fn client_base_ends_with_api_v4() {
+        for (url, base) in [
+            ("https://gitlab.com/api/v4/", "https://gitlab.com/api/v4/"),
+            ("https://gitlab.com/api/v4", "https://gitlab.com/api/v4/"),
+            (
+                "https://gitlab.example.com",
+                "https://gitlab.example.com/api/v4/",
+            ),
+            (
+                "https://example.com/gitlab/",
+                "https://example.com/gitlab/api/v4/",
+            ),
+        ] {
+            assert_eq!(client(url).base.to_string(), base, "{url}");
+        }
+    }
+
+    #[test]
+    fn parses_a_project() {
+        assert_eq!(
+            project(PROJECT),
+            GitLabProjectView {
+                id: GitLabProjectId(42),
+                content: ProjectContent::Populated,
+                namespace_kind: "group".to_owned(),
+                name_with_namespace: "Acme / Widget".to_owned(),
+                path_with_namespace: "acme/widget".to_owned(),
+                http_url_to_repo: "https://gitlab.example.com/acme/widget.git".to_owned(),
+                web_url: "https://gitlab.example.com/acme/widget".to_owned(),
+                star_count: 5,
+                forks_count: 2,
+                archive: ArchiveState::Archived,
+                fork: ForkState::Fork,
+                visibility: "internal".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn project_without_default_branch_is_empty() {
+        let missing = PROJECT.replace(r#""default_branch": "main","#, "");
+        assert_eq!(project(&missing).content, ProjectContent::Empty);
+        let null = PROJECT.replace(r#""main""#, "null");
+        assert_eq!(project(&null).content, ProjectContent::Empty);
+        let blank = PROJECT.replace(r#""main""#, r#""""#);
+        assert_eq!(project(&blank).content, ProjectContent::Empty);
+    }
+
+    #[test]
+    fn project_without_fork_parent_is_a_source() {
+        let source = PROJECT.replace(r#""forked_from_project": {"id": 1},"#, "");
+        assert_eq!(project(&source).fork, ForkState::Source);
+        let null = PROJECT.replace(r#"{"id": 1}"#, "null");
+        assert_eq!(project(&null).fork, ForkState::Source);
+    }
+
+    #[test]
+    fn settings_describe_the_project() {
+        assert_eq!(
+            project(PROJECT).settings().expect("settings"),
+            expected(&[
+                ("zoekt.archived", "1"),
+                ("zoekt.fork", "1"),
+                ("zoekt.gitlab-forks", "2"),
+                ("zoekt.gitlab-stars", "5"),
+                ("zoekt.name", "gitlab.example.com/acme/widget"),
+                ("zoekt.public", "0"),
+                ("zoekt.web-url", "https://gitlab.example.com/acme/widget"),
+                ("zoekt.web-url-type", "gitlab"),
+            ])
+        );
+    }
+
+    #[test]
+    fn only_public_visibility_marks_a_project_public() {
+        let public = project(&PROJECT.replace(r#""internal""#, r#""public""#));
+        let mut want = public.settings().expect("settings");
+        want.set("zoekt.public", "1".to_owned());
+        assert_eq!(public.settings().expect("settings"), want);
+        let private = project(&PROJECT.replace(r#""internal""#, r#""private""#));
+        let mut want = private.settings().expect("settings");
+        want.set("zoekt.public", "0".to_owned());
+        assert_eq!(private.settings().expect("settings"), want);
+    }
+
+    #[test]
+    fn settings_reject_an_unparseable_clone_url() {
+        let mut broken = project(PROJECT);
+        broken.http_url_to_repo = "://bad".to_owned();
+        assert!(broken.settings().is_err());
+    }
+
+    #[test]
+    fn query_defaults_list_everything() {
+        assert_eq!(
+            ProjectQuery::from(&args(&[])),
+            ProjectQuery {
+                membership: Membership::Any,
+                visibility: VisibilityScope::All,
+                archived: ArchivedRepos::Include,
+                activity: ActivityCutoff::Any,
+            }
+        );
+        assert_eq!(args(&[]).url.to_string(), "https://gitlab.com/api/v4/");
+    }
+
+    #[test]
+    fn query_reflects_the_flags() {
+        assert_eq!(
+            ProjectQuery::from(&args(&[
+                "--membership",
+                "--public",
+                "--no-archived",
+                "--last-activity-after",
+                "2024-01-02",
+            ])),
+            ProjectQuery {
+                membership: Membership::MemberOnly,
+                visibility: VisibilityScope::PublicOnly,
+                archived: ArchivedRepos::Exclude,
+                activity: ActivityCutoff::After(
+                    chrono::NaiveDate::from_ymd_opt(2024, 1, 2).expect("date")
+                ),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_projects_with_go_gitlab_query_and_headers() {
+        let target = "/api/v4/projects?archived=false&id_after=5&last_activity_after=2024-01-02T00%3A00%3A00Z&membership=true&order_by=id&per_page=100&sort=asc&visibility=public";
+        let host = FakeHost::start(vec![(target, Reply::ok(&format!("[{PROJECT}]")))]).await;
+        let query = ProjectQuery {
+            membership: Membership::MemberOnly,
+            visibility: VisibilityScope::PublicOnly,
+            archived: ArchivedRepos::Exclude,
+            activity: ActivityCutoff::After(
+                chrono::NaiveDate::from_ymd_opt(2024, 1, 2).expect("date"),
+            ),
+        };
+        let projects = client(&host.base)
+            .list_projects(&query, ProjectCursor::After(GitLabProjectId(5)))
+            .await
+            .expect("projects");
+        assert_eq!(projects, [project(PROJECT)]);
+        assert_eq!(host.targets(), [target]);
+        assert_eq!(host.header(0, "private-token"), "glpat");
+        assert_eq!(host.header(0, "user-agent"), USER_AGENT);
+        assert_eq!(host.header(0, "accept"), "application/json");
+    }
+
+    #[tokio::test]
+    async fn first_page_of_an_unfiltered_listing() {
+        let target = "/api/v4/projects?membership=false&order_by=id&per_page=100&sort=asc";
+        let host = FakeHost::start(vec![(target, Reply::ok("[]"))]).await;
+        let query = ProjectQuery::from(&args(&[]));
+        let projects = client(&host.base)
+            .list_projects(&query, ProjectCursor::Start)
+            .await
+            .expect("projects");
+        assert!(projects.is_empty());
+        assert_eq!(host.targets(), [target]);
+    }
+
+    #[tokio::test]
+    async fn client_error_status_is_not_retried() {
+        let host = FakeHost::start(Vec::new()).await;
+        let query = ProjectQuery::from(&args(&[]));
+        match client(&host.base)
+            .list_projects(&query, ProjectCursor::Start)
+            .await
+        {
+            Err(GitLabError::Status { url, status }) => {
+                assert_eq!(
+                    url,
+                    format!(
+                        "{}/api/v4/projects?membership=false&order_by=id&per_page=100&sort=asc",
+                        host.base
+                    )
+                );
+                assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(host.targets().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn first_response_configures_the_rate_limiter_once() {
+        let host = FakeHost::start(vec![(
+            "/api/v4/projects?membership=false&order_by=id&per_page=100&sort=asc",
+            Reply {
+                status: 200,
+                headers: vec![("RateLimit-Limit", "6000".to_owned())],
+                body: "[]".to_owned(),
+            },
+        )])
+        .await;
+        let client = client(&host.base);
+        client
+            .list_projects(&ProjectQuery::from(&args(&[])), ProjectCursor::Start)
+            .await
+            .expect("projects");
+        let RateLimiter::Limited(bucket) = &*client.limiter() else {
+            panic!("expected a limited rate");
+        };
+        assert!((bucket.rate - 66.0).abs() < 1e-9, "{}", bucket.rate);
+        assert_eq!(bucket.burst, 33.0);
+    }
 }

@@ -118,3 +118,124 @@ impl CharGroup {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found_group(lookup: CharGroupLookup) -> CharGroup {
+        match lookup {
+            CharGroupLookup::Found(group) => group,
+            CharGroupLookup::Unknown => panic!("group not found"),
+        }
+    }
+
+    fn found_class(lookup: UnicodeClassLookup) -> CharClass {
+        match lookup {
+            UnicodeClassLookup::Found(class) => class.ranges,
+            UnicodeClassLookup::Unknown => panic!("class not found"),
+        }
+    }
+
+    fn contains(class: &CharClass, c: char) -> bool {
+        class
+            .0
+            .iter()
+            .any(|range| range.lo <= Rune::from(c) && Rune::from(c) <= range.hi)
+    }
+
+    #[test]
+    fn finds_perl_groups() {
+        let digit = found_group(CharGroup::perl("\\d"));
+        assert_eq!(digit.polarity, Polarity::Positive);
+        assert_eq!(digit.class, [(0x30, 0x39)]);
+
+        let space = found_group(CharGroup::perl("\\s"));
+        assert_eq!(space.class, [(0x9, 0xA), (0xC, 0xD), (0x20, 0x20)]);
+
+        let word = found_group(CharGroup::perl("\\w"));
+        assert_eq!(
+            word.class,
+            [(0x30, 0x39), (0x41, 0x5A), (0x5F, 0x5F), (0x61, 0x7A)]
+        );
+    }
+
+    #[test]
+    fn upper_case_perl_groups_are_negated() {
+        for (name, lower) in [("\\D", "\\d"), ("\\S", "\\s"), ("\\W", "\\w")] {
+            let negated = found_group(CharGroup::perl(name));
+            let positive = found_group(CharGroup::perl(lower));
+            assert_eq!(negated.polarity, Polarity::Negated, "{name}");
+            assert_eq!(negated.class, positive.class, "{name}");
+        }
+    }
+
+    #[test]
+    fn unknown_perl_group_is_not_found() {
+        assert!(matches!(CharGroup::perl("\\x"), CharGroupLookup::Unknown));
+        assert!(matches!(CharGroup::perl("d"), CharGroupLookup::Unknown));
+    }
+
+    #[test]
+    fn finds_posix_groups() {
+        let alpha = found_group(CharGroup::posix("[:alpha:]"));
+        assert_eq!(alpha.polarity, Polarity::Positive);
+        assert_eq!(alpha.class, [(0x41, 0x5A), (0x61, 0x7A)]);
+        let xdigit = found_group(CharGroup::posix("[:xdigit:]"));
+        assert_eq!(xdigit.class, [(0x30, 0x39), (0x41, 0x46), (0x61, 0x66)]);
+    }
+
+    #[test]
+    fn caret_negates_posix_group() {
+        let not_space = found_group(CharGroup::posix("[:^space:]"));
+        assert_eq!(not_space.polarity, Polarity::Negated);
+        assert_eq!(not_space.class, [(0x9, 0xD), (0x20, 0x20)]);
+    }
+
+    #[test]
+    fn unknown_or_malformed_posix_group_is_not_found() {
+        assert!(matches!(
+            CharGroup::posix("[:foo:]"),
+            CharGroupLookup::Unknown
+        ));
+        assert!(matches!(
+            CharGroup::posix("alpha"),
+            CharGroupLookup::Unknown
+        ));
+        assert!(matches!(
+            CharGroup::posix("[:alpha"),
+            CharGroupLookup::Unknown
+        ));
+    }
+
+    #[test]
+    fn looks_up_scripts() {
+        let greek = found_class(UnicodeClass::lookup("Greek"));
+        assert!(contains(&greek, 'Δ'));
+        assert!(!contains(&greek, 'a'));
+    }
+
+    #[test]
+    fn looks_up_general_categories_and_groups() {
+        let upper = found_class(UnicodeClass::lookup("Lu"));
+        assert!(contains(&upper, 'A'));
+        assert!(!contains(&upper, 'a'));
+
+        let letters = found_class(UnicodeClass::lookup("L"));
+        assert!(contains(&letters, 'A'));
+        assert!(contains(&letters, 'a'));
+        assert!(!contains(&letters, '1'));
+    }
+
+    #[test]
+    fn unknown_unicode_class_is_not_found() {
+        assert!(matches!(
+            UnicodeClass::lookup("NoSuchScript"),
+            UnicodeClassLookup::Unknown
+        ));
+        assert!(matches!(
+            UnicodeClass::lookup(""),
+            UnicodeClassLookup::Unknown
+        ));
+    }
+}

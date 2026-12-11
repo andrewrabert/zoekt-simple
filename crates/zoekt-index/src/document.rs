@@ -151,3 +151,126 @@ impl ShardDocument {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zoekt_lang::{Language, LanguageLookup, PrimaryLanguage};
+
+    fn document(name: &str, content: DocumentContent) -> Document {
+        Document {
+            name: FileName::from(name.as_bytes().to_vec()),
+            sub_repo_path: SubRepoPath::default(),
+            branches: vec![BranchName("main".to_owned())],
+            content,
+        }
+    }
+
+    fn language(name: &str) -> PrimaryLanguage {
+        match Language::resolve(name) {
+            LanguageLookup::Known(language) => PrimaryLanguage::Detected(language),
+            LanguageLookup::Unknown => panic!("{name} is a known language"),
+        }
+    }
+
+    #[test]
+    fn sizes_up_to_two_mebibytes_are_indexable() {
+        assert_eq!(SkipReason::for_size(0), Indexability::Indexable);
+        assert_eq!(SkipReason::for_size(2 << 20), Indexability::Indexable);
+        assert_eq!(
+            SkipReason::for_size((2 << 20) + 1),
+            Indexability::Skipped(SkipReason::TooLarge)
+        );
+    }
+
+    #[test]
+    fn explains_each_skip_reason() {
+        assert_eq!(
+            SkipReason::TooLarge.explanation(),
+            "exceeds the maximum size limit"
+        );
+        assert_eq!(
+            SkipReason::TooSmall.explanation(),
+            "contains too few trigrams"
+        );
+        assert_eq!(SkipReason::Binary.explanation(), "contains binary content");
+        assert_eq!(
+            SkipReason::TooManyTrigrams.explanation(),
+            "contains too many trigrams"
+        );
+    }
+
+    #[test]
+    fn skipped_content_has_no_bytes() {
+        assert_eq!(DocumentContent::Bytes(b"x".to_vec()).bytes(), b"x");
+        assert!(
+            DocumentContent::Skipped(SkipReason::Binary)
+                .bytes()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn detects_language_from_name() {
+        let doc = document(
+            "main.go",
+            DocumentContent::Bytes(b"package main\n".to_vec()),
+        );
+        assert_eq!(doc.language(), language("Go"));
+    }
+
+    #[test]
+    fn classifies_indexable_test_file_and_keeps_content() {
+        let classified = ShardDocument::classify(
+            document(
+                "foo_test.go",
+                DocumentContent::Bytes(b"package foo\n".to_vec()),
+            ),
+            Indexability::Indexable,
+        );
+        assert_eq!(classified.category, FileCategory::Test);
+        assert_eq!(
+            classified.document.content,
+            DocumentContent::Bytes(b"package foo\n".to_vec())
+        );
+        assert_eq!(classified.language, language("Go"));
+        assert!(classified.symbols.is_empty());
+    }
+
+    #[test]
+    fn classifying_as_binary_drops_content_and_categorizes_binary() {
+        let classified = ShardDocument::classify(
+            document("foo_test.go", DocumentContent::Bytes(b"\0\0".to_vec())),
+            Indexability::Skipped(SkipReason::Binary),
+        );
+        assert_eq!(
+            classified.document.content,
+            DocumentContent::Skipped(SkipReason::Binary)
+        );
+        assert_eq!(classified.category, FileCategory::Binary);
+    }
+
+    #[test]
+    fn classification_keeps_skip_reason_the_document_already_carries() {
+        let classified = ShardDocument::classify(
+            document("main.go", DocumentContent::Skipped(SkipReason::TooLarge)),
+            Indexability::Indexable,
+        );
+        assert_eq!(
+            classified.document.content,
+            DocumentContent::Skipped(SkipReason::TooLarge)
+        );
+        assert_eq!(classified.category, FileCategory::Default);
+        assert_eq!(classified.language, language("Go"));
+    }
+
+    #[test]
+    fn classifies_documentation_by_path() {
+        let classified = ShardDocument::classify(
+            document("README.md", DocumentContent::Bytes(b"# title\n".to_vec())),
+            Indexability::Indexable,
+        );
+        assert_eq!(classified.category, FileCategory::Documentation);
+    }
+}

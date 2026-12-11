@@ -45,3 +45,42 @@ impl std::str::FromStr for ListenAddr {
         Ok(ListenAddr(addr.to_owned()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unconfigured_address_listens_on_port_8000() {
+        assert_eq!(ListenAddr::configured("").to_string(), ":8000");
+    }
+
+    #[test]
+    fn configured_address_is_kept() {
+        assert_eq!(
+            ListenAddr::configured("127.0.0.1:9000").to_string(),
+            "127.0.0.1:9000"
+        );
+        assert_eq!(
+            "[::1]:80".parse::<ListenAddr>().unwrap().to_string(),
+            "[::1]:80"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_numeric_port_on_every_interface_is_invalid_input() {
+        let err = ListenAddr::configured(":http-alt")
+            .bind()
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn binds_an_explicit_loopback_address() {
+        let listener = ListenAddr::configured("127.0.0.1:0").bind().await.unwrap();
+        let local = listener.local_addr().unwrap();
+        assert_eq!(local.ip(), std::net::IpAddr::V4(Ipv4Addr::LOCALHOST));
+        assert_ne!(local.port(), 0);
+    }
+}

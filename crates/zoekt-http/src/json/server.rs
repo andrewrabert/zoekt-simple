@@ -133,3 +133,165 @@ impl JsonServer {
             .into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+    use zoekt_index::IndexDir;
+
+    struct Reply {
+        status: StatusCode,
+        content_type: Option<String>,
+        location: Option<String>,
+        body: Vec<u8>,
+    }
+
+    async fn send(method: Method, uri: &str, body: &str) -> Reply {
+        let dir = tempfile::tempdir().unwrap();
+        let searcher = Arc::new(DirectorySearcher::new(IndexDir::from(
+            dir.path().to_path_buf(),
+        )));
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = JsonServer::router(searcher).oneshot(request).await.unwrap();
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .map(|value: &axum::http::HeaderValue| value.to_str().unwrap().to_owned())
+        };
+        let content_type = header(header::CONTENT_TYPE);
+        let location = header(header::LOCATION);
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        Reply {
+            status,
+            content_type,
+            location,
+            body,
+        }
+    }
+
+    fn json(reply: &Reply) -> serde_json::Value {
+        serde_json::from_slice(&reply.body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn search_answers_the_result() {
+        let reply = send(Method::POST, "/api/search", r#"{"Q":"needle"}"#).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.content_type.as_deref(), Some("application/json"));
+        let value = json(&reply);
+        assert_eq!(value["Result"]["Files"], serde_json::json!(null));
+        assert_eq!(value["Result"]["MatchCount"], serde_json::json!(0));
+    }
+
+    #[tokio::test]
+    async fn search_requires_post() {
+        let reply = send(Method::GET, "/api/search", "").await;
+        assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(
+            json(&reply),
+            serde_json::json!({"Error": "only POST is supported"})
+        );
+    }
+
+    #[tokio::test]
+    async fn search_with_undecodable_body_is_bad_request() {
+        let reply = send(Method::POST, "/api/search", "not json").await;
+        let expected = serde_json::from_slice::<SearchArgsJson>(b"not json")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(json(&reply), serde_json::json!({ "Error": expected }));
+    }
+
+    #[tokio::test]
+    async fn search_with_trailing_data_is_bad_request() {
+        let reply = send(Method::POST, "/api/search", r#"{"Q":"x"} {}"#).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn search_without_query_is_bad_request() {
+        let reply = send(Method::POST, "/api/search", "{}").await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(json(&reply), serde_json::json!({"Error": "missing query"}));
+    }
+
+    #[tokio::test]
+    async fn search_with_unparsable_query_is_bad_request() {
+        let reply = send(Method::POST, "/api/search", r#"{"Q":"\"abc"}"#).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            json(&reply),
+            serde_json::json!({"Error": "unterminated quoted string"})
+        );
+    }
+
+    #[tokio::test]
+    async fn list_answers_the_repository_list() {
+        let reply = send(Method::POST, "/api/list", r#"{"Q":"r:x"}"#).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let value = json(&reply);
+        assert_eq!(value["List"]["Stats"]["Repos"], serde_json::json!(0));
+    }
+
+    #[tokio::test]
+    async fn list_requires_post() {
+        let reply = send(Method::PUT, "/api/list", "{}").await;
+        assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn list_with_unparsable_query_is_bad_request() {
+        let reply = send(Method::POST, "/api/list", r#"{"Q":"("}"#).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn other_api_paths_are_not_found() {
+        for uri in ["/api/", "/api/other", "/api/search/more"] {
+            let reply = send(Method::GET, uri, "").await;
+            assert_eq!(reply.status, StatusCode::NOT_FOUND, "{uri}");
+            assert_eq!(
+                reply.content_type.as_deref(),
+                Some("text/plain; charset=utf-8")
+            );
+            assert_eq!(reply.body, b"404 page not found\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn api_root_without_slash_redirects_with_a_link_for_get() {
+        let reply = send(Method::GET, "/api?a=1&b=2", "").await;
+        assert_eq!(reply.status, StatusCode::MOVED_PERMANENTLY);
+        assert_eq!(reply.location.as_deref(), Some("/api/?a=1&b=2"));
+        assert_eq!(
+            reply.content_type.as_deref(),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            reply.body,
+            b"<a href=\"/api/?a=1&amp;b=2\">Moved Permanently</a>.\n\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn api_root_without_slash_redirects_without_body_for_post() {
+        let reply = send(Method::POST, "/api", "").await;
+        assert_eq!(reply.status, StatusCode::MOVED_PERMANENTLY);
+        assert_eq!(reply.location.as_deref(), Some("/api/"));
+        assert_eq!(reply.content_type, None);
+        assert!(reply.body.is_empty());
+    }
+}

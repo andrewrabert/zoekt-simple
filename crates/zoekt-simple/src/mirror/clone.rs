@@ -350,3 +350,143 @@ impl BareRepo {
         std::fs::write(&config_path, bytes).map_err(RemoteConfigError::Write)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn origin_repo(remote: &str) -> (tempfile::TempDir, BareRepo) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("x.git");
+        gix::init_bare(&path).expect("init");
+        let config = path.join("config");
+        let mut text = std::fs::read_to_string(&config).expect("read config");
+        text.push_str(remote);
+        std::fs::write(&config, text).expect("write config");
+        (dir, BareRepo::at(zoekt_git::GitDir::from(path)))
+    }
+
+    fn fetch_refspecs(repo: &BareRepo) -> Vec<String> {
+        let config = gix::config::File::from_path_no_includes(
+            repo.dir().as_path().join("config"),
+            gix::config::Source::Local,
+        )
+        .expect("load config");
+        config
+            .strings("remote.origin.fetch")
+            .unwrap_or_default()
+            .iter()
+            .map(|value| value.to_string())
+            .collect()
+    }
+
+    const ORIGIN: &str = "[remote \"origin\"]\n\turl = https://example.com/x.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\tfetch = +refs/tags/*:refs/tags/*\n";
+
+    #[test]
+    fn settings_are_kept_in_key_order() {
+        let mut settings = GitSettings::default();
+        settings.set("zoekt.web-url", "https://example.com/x".to_owned());
+        settings.set("zoekt.archived", "1".to_owned());
+        settings.set("zoekt.name", "example.com/x".to_owned());
+        let keys: Vec<&str> = settings.0.keys().copied().collect();
+        assert_eq!(keys, ["zoekt.archived", "zoekt.name", "zoekt.web-url"]);
+    }
+
+    #[test]
+    fn setting_a_key_again_replaces_its_value() {
+        let mut settings = GitSettings::default();
+        settings.set("zoekt.name", "a".to_owned());
+        settings.set("zoekt.name", "b".to_owned());
+        assert_eq!(settings.0.len(), 1);
+        assert_eq!(settings.0["zoekt.name"], "b");
+    }
+
+    #[test]
+    fn repository_states_marshal_as_go_bools() {
+        let mut settings = GitSettings::default();
+        settings.set_archived(ArchiveState::Archived);
+        settings.set_fork(ForkState::Fork);
+        settings.set_privacy(Privacy::Public);
+        assert_eq!(settings.0["zoekt.archived"], "1");
+        assert_eq!(settings.0["zoekt.fork"], "1");
+        assert_eq!(settings.0["zoekt.public"], "1");
+        settings.set_archived(ArchiveState::Active);
+        settings.set_fork(ForkState::Source);
+        settings.set_privacy(Privacy::Private);
+        assert_eq!(settings.0["zoekt.archived"], "0");
+        assert_eq!(settings.0["zoekt.fork"], "0");
+        assert_eq!(settings.0["zoekt.public"], "0");
+    }
+
+    #[test]
+    fn repository_state_defaults_are_active_source_and_public() {
+        assert_eq!(ArchiveState::default(), ArchiveState::Active);
+        assert_eq!(ForkState::default(), ForkState::Source);
+        assert_eq!(Privacy::default(), Privacy::Public);
+    }
+
+    #[test]
+    fn clone_url_keeps_its_text() {
+        assert_eq!(
+            CloneUrl::from("https://u:p@example.com/x.git".to_owned()).as_str(),
+            "https://u:p@example.com/x.git"
+        );
+    }
+
+    #[test]
+    fn set_origin_fetch_replaces_every_refspec() {
+        let (_dir, repo) = origin_repo(ORIGIN);
+        repo.set_origin_fetch("+refs/heads/*:refs/heads/*")
+            .expect("edits");
+        assert_eq!(fetch_refspecs(&repo), ["+refs/heads/*:refs/heads/*"]);
+        let config = std::fs::read_to_string(repo.dir().as_path().join("config")).expect("read");
+        assert!(
+            config.contains("url = https://example.com/x.git"),
+            "{config}"
+        );
+    }
+
+    #[test]
+    fn add_origin_fetch_appends_a_new_refspec_once() {
+        let (_dir, repo) = origin_repo(ORIGIN);
+        let meta = "+refs/meta/config:refs/heads/meta-config";
+        repo.add_origin_fetch(meta).expect("edits");
+        repo.add_origin_fetch(meta).expect("edits");
+        assert_eq!(
+            fetch_refspecs(&repo),
+            [
+                "+refs/heads/*:refs/remotes/origin/*",
+                "+refs/tags/*:refs/tags/*",
+                meta
+            ]
+        );
+    }
+
+    #[test]
+    fn add_origin_fetch_to_a_remote_without_refspecs() {
+        let (_dir, repo) = origin_repo("[remote \"origin\"]\n\turl = https://example.com/x.git\n");
+        repo.add_origin_fetch("+refs/heads/*:refs/heads/*")
+            .expect("edits");
+        assert_eq!(fetch_refspecs(&repo), ["+refs/heads/*:refs/heads/*"]);
+    }
+
+    #[test]
+    fn repository_without_origin_is_left_unchanged() {
+        let (_dir, repo) =
+            origin_repo("[remote \"upstream\"]\n\tfetch = +refs/heads/*:refs/heads/*\n");
+        let config_path = repo.dir().as_path().join("config");
+        let before = std::fs::read_to_string(&config_path).expect("read");
+        repo.set_origin_fetch("+refs/x:refs/x").expect("no-op");
+        assert_eq!(std::fs::read_to_string(&config_path).expect("read"), before);
+    }
+
+    #[test]
+    fn editing_a_non_repository_is_an_open_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = BareRepo::at(zoekt_git::GitDir::from(dir.path().join("missing.git")));
+        assert!(matches!(
+            repo.set_origin_fetch("+refs/heads/*:refs/heads/*"),
+            Err(RemoteConfigError::Open(_))
+        ));
+    }
+}

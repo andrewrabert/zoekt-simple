@@ -214,3 +214,243 @@ impl FileUrl {
         LineUrl(format!("{}#l{}", self.0, line.0))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zoekt_index::{
+        ByteLen, ByteOffset, ChunkMatch, ContextLines, DebugScore, FileContent, FileVersion,
+        LineFragmentMatch, LineOffset, MatchSite, SubRepository, SymbolInfo,
+    };
+    use zoekt_query::Q;
+
+    use crate::last_input::MaxResults;
+
+    fn file(repo: &str, name: &str, checksum: u8, matches: Matches) -> FileMatch {
+        FileMatch {
+            file_name: FileName::from(name.as_bytes().to_vec()),
+            repository: RepoName(repo.to_owned()),
+            sub_repository: SubRepository::Root,
+            version: FileVersion::Unbranched,
+            language: "Go".to_owned(),
+            debug: "score-debug".to_owned(),
+            branches: vec![BranchName("main".to_owned()), BranchName("dev".to_owned())],
+            matches,
+            content: FileContent::Omitted,
+            checksum: Checksum([checksum; 8]),
+            score: 0.0,
+            repository_priority: 0.0,
+            repository_id: zoekt_query::RepoId::from(0),
+        }
+    }
+
+    fn fragment(line_offset: u32, match_length: u32) -> LineFragmentMatch {
+        LineFragmentMatch {
+            line_offset: LineOffset(line_offset),
+            offset: ByteOffset(0),
+            match_length: ByteLen(match_length),
+            symbol_info: SymbolInfo::NoSymbol,
+        }
+    }
+
+    fn line(text: &str, number: u32, fragments: Vec<LineFragmentMatch>) -> LineMatch {
+        LineMatch {
+            line: text.as_bytes().to_vec(),
+            line_start: ByteOffset(0),
+            line_end: ByteOffset(0),
+            line_number: LineNumber(number),
+            before: SurroundingLines::Lines(b"before\n".to_vec()),
+            after: SurroundingLines::Absent,
+            file_name: MatchSite::Content,
+            score: 0.0,
+            debug_score: "line-debug".to_owned(),
+            line_fragments: GoVec::from(fragments),
+        }
+    }
+
+    fn request(q: &str) -> FileSearchRequest {
+        FileSearchRequest {
+            query_text: QueryText::from(q),
+            q: q.parse().unwrap(),
+            num: MaxResults(20),
+            context_lines: ContextLines(3),
+            debug: DebugScore::Record,
+        }
+    }
+
+    fn text(snippet: &Snippet) -> &str {
+        std::str::from_utf8(snippet.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn result_id_joins_repository_and_file() {
+        let id = ResultId::new(
+            &RepoName("github.com/x".to_owned()),
+            &FileName::from(b"a/b.go".to_vec()),
+        );
+        assert_eq!(id, ResultId("github.com/x:a/b.go".to_owned()));
+    }
+
+    #[test]
+    fn file_url_links_the_print_page_on_the_first_branch() {
+        let file = file(
+            "github.com/x/y",
+            "dir/a b.go",
+            1,
+            Matches::Lines(Vec::new()),
+        );
+        let url = FileUrl::new(&file, &QueryText::from("foo bar&"));
+        assert_eq!(
+            url,
+            FileUrl("print?b=main&f=dir%2Fa+b.go&q=foo+bar%26&r=github.com%2Fx%2Fy".to_owned())
+        );
+    }
+
+    #[test]
+    fn file_url_without_branches_has_no_branch_parameter() {
+        let mut file = file("r", "f", 1, Matches::Lines(Vec::new()));
+        file.branches.clear();
+        assert_eq!(
+            FileUrl::new(&file, &QueryText::from("q")),
+            FileUrl("print?f=f&q=q&r=r".to_owned())
+        );
+    }
+
+    #[test]
+    fn line_url_anchors_the_line() {
+        let url = FileUrl("print?f=a".to_owned());
+        assert_eq!(
+            url.at_line(LineNumber(12)),
+            LineUrl("print?f=a#l12".to_owned())
+        );
+    }
+
+    #[test]
+    fn line_is_split_at_its_fragments_with_the_rest_on_the_last() {
+        let matched = line("hello world foo!", 4, vec![fragment(0, 5), fragment(12, 3)]);
+        let url = FileUrl("print?f=a".to_owned());
+        let result = ResultLine::new(&matched, &FileName::from(b"a".to_vec()), &url);
+        let fragments: Vec<(&str, &str, &str)> = result
+            .fragments
+            .iter()
+            .map(|f| (text(&f.pre), text(&f.matched), text(&f.post)))
+            .collect();
+        assert_eq!(fragments, [("", "hello", ""), (" world ", "foo", "!")]);
+        assert_eq!(result.url, LineUrl("print?f=a#l4".to_owned()));
+        assert_eq!(result.line_num, LineNumber(4));
+        assert_eq!(text(&result.before), "before\n");
+        assert_eq!(text(&result.after), "");
+        assert_eq!(result.score_debug, "line-debug");
+    }
+
+    #[test]
+    fn line_without_fragments_has_none() {
+        let matched = line("text", 1, Vec::new());
+        let result = ResultLine::new(&matched, &FileName::default(), &FileUrl(String::new()));
+        assert!(result.fragments.is_empty());
+    }
+
+    #[test]
+    fn result_file_carries_its_lines_branches_and_link() {
+        let matches = Matches::Lines(vec![line("needle", 2, vec![fragment(0, 6)])]);
+        let file = file("r", "f.go", 1, matches);
+        let result = ResultFile::new(&file, &QueryText::from("needle"), Occurrence::First);
+        assert_eq!(result.result_id, ResultId("r:f.go".to_owned()));
+        assert_eq!(
+            result.url,
+            FileUrl("print?b=main&f=f.go&q=needle&r=r".to_owned())
+        );
+        assert_eq!(
+            result
+                .branches
+                .iter()
+                .map(|b| b.0.as_str())
+                .collect::<Vec<_>>(),
+            ["main", "dev"]
+        );
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(
+            result.matches[0].url,
+            LineUrl("print?b=main&f=f.go&q=needle&r=r#l2".to_owned())
+        );
+        assert_eq!(result.language, "Go");
+        assert_eq!(result.score_debug, "score-debug");
+    }
+
+    #[test]
+    fn chunk_matches_show_no_lines() {
+        let chunks = Matches::Chunks(Vec::<ChunkMatch>::new());
+        let result = ResultFile::new(
+            &file("r", "f", 1, chunks),
+            &QueryText::default(),
+            Occurrence::First,
+        );
+        assert!(result.matches.is_empty());
+    }
+
+    #[test]
+    fn files_with_repeated_content_point_at_the_first() {
+        let result = SearchResult {
+            files: GoVec::from(vec![
+                file("r", "a", 1, Matches::Lines(Vec::new())),
+                file("r", "b", 2, Matches::Lines(Vec::new())),
+                file("s", "c", 1, Matches::Lines(Vec::new())),
+            ]),
+            ..Default::default()
+        };
+        let input = ResultInput::new(request("needle"), result);
+        let occurrences: Vec<&Occurrence> =
+            input.file_matches.iter().map(|f| &f.occurrence).collect();
+        assert_eq!(
+            occurrences,
+            [
+                &Occurrence::First,
+                &Occurrence::First,
+                &Occurrence::DuplicateOf(ResultId("r:a".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    fn result_page_remembers_the_form_and_shows_the_parsed_query() {
+        let input = ResultInput::new(request("needle"), SearchResult::default());
+        assert_eq!(input.last.query, QueryText::from("needle"));
+        assert_eq!(input.last.num, MaxResults(20));
+        assert_eq!(input.last.ctx, ContextLines(3));
+        assert_eq!(input.last.auto_focus, AutoFocus::Focused);
+        assert_eq!(input.last.debug, DebugScore::Record);
+        assert_eq!(input.query_str, QueryText::from("needle"));
+        assert_eq!(input.query, "needle".parse::<Q>().unwrap().to_string());
+        assert_eq!(input.duration, NanoDuration(0));
+        assert!(input.file_matches.is_empty());
+    }
+
+    #[test]
+    fn negligible_queue_wait_is_hidden() {
+        let result = SearchResult {
+            stats: Stats {
+                duration: NanoDuration(1000),
+                wait: NanoDuration(99),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let input = ResultInput::new(request("x"), result);
+        assert_eq!(input.stats.wait, NanoDuration(0));
+        assert_eq!(input.stats.duration, NanoDuration(1000));
+    }
+
+    #[test]
+    fn significant_queue_wait_is_shown() {
+        let result = SearchResult {
+            stats: Stats {
+                duration: NanoDuration(1000),
+                wait: NanoDuration(100),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let input = ResultInput::new(request("x"), result);
+        assert_eq!(input.stats.wait, NanoDuration(100));
+    }
+}

@@ -135,3 +135,229 @@ impl Shard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use zoekt_query::{RepoId, RepoIds, RepoSet};
+
+    use super::*;
+    use crate::document::{Document, DocumentContent, Indexability, ShardDocument};
+    use crate::file_match::FileName;
+    use crate::go_vec::GoVec;
+    use crate::metadata::ShardId;
+    use crate::repository::{
+        BranchName, CommitId, RepoName, Repository, RepositoryBranch, SubRepoPath,
+    };
+    use crate::shard::file::IndexFile;
+    use crate::shard::shard_builder::ShardBuilder;
+    use crate::time::Timestamp;
+
+    /// Repository "repo" with ID 7 and branch "main".
+    fn repository() -> Repository {
+        Repository {
+            id: zoekt_query::RepoId::from(7),
+            name: RepoName("repo".to_owned()),
+            branches: GoVec(vec![RepositoryBranch {
+                name: BranchName("main".to_owned()),
+                version: CommitId("abc123".to_owned()),
+            }]),
+            ..Repository::default()
+        }
+    }
+
+    /// A loaded shard of the repository holding one Go file, "main.go",
+    /// that mentions "needle".
+    fn shard(repository: Repository) -> (tempfile::TempDir, Shard) {
+        let mut builder = ShardBuilder::new(
+            repository,
+            Timestamp::default(),
+            ShardId("shard".to_owned()),
+        )
+        .unwrap();
+        let document = Document {
+            name: FileName::from(b"main.go".to_vec()),
+            sub_repo_path: SubRepoPath::default(),
+            branches: vec![BranchName("main".to_owned())],
+            content: DocumentContent::Bytes(b"package main\n\nfunc needle() {}\n".to_vec()),
+        };
+        builder
+            .add(ShardDocument::classify(document, Indexability::Indexable))
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo_v16.00000.zoekt");
+        builder
+            .write(std::fs::File::create(&path).unwrap())
+            .unwrap();
+        let shard = Shard::load(IndexFile::open(&path).unwrap()).unwrap();
+        (dir, shard)
+    }
+
+    fn simplified(shard: &Shard, query: &str) -> Q {
+        shard.simplify(query.parse().unwrap())
+    }
+
+    #[test]
+    fn repo_regex_matching_every_repository_is_match_all() {
+        let (_dir, shard) = shard(repository());
+        assert!(matches!(
+            simplified(&shard, "repo:^re"),
+            Q::Const(Const::MatchAll)
+        ));
+    }
+
+    #[test]
+    fn repo_regex_matching_no_repository_is_match_nothing() {
+        let (_dir, shard) = shard(repository());
+        assert!(matches!(
+            simplified(&shard, "repo:other"),
+            Q::Const(Const::MatchNothing)
+        ));
+    }
+
+    #[test]
+    fn resolved_repository_atoms_fold_into_the_rest_of_the_query() {
+        let (_dir, shard) = shard(repository());
+        let Q::Substring(substring) = simplified(&shard, "repo:repo needle") else {
+            panic!("the repository atom should fold away");
+        };
+        assert_eq!(substring.pattern, "needle");
+        assert!(matches!(
+            simplified(&shard, "repo:other needle"),
+            Q::Const(Const::MatchNothing)
+        ));
+        assert!(matches!(
+            simplified(&shard, "-repo:other"),
+            Q::Const(Const::MatchAll)
+        ));
+    }
+
+    #[test]
+    fn content_atoms_are_left_for_the_search() {
+        let (_dir, shard) = shard(repository());
+        assert!(matches!(simplified(&shard, "needle"), Q::Substring(_)));
+    }
+
+    #[test]
+    fn repo_set_resolves_by_repository_name() {
+        let (_dir, shard) = shard(repository());
+        let member: RepoSet = ["repo".to_owned(), "other".to_owned()]
+            .into_iter()
+            .collect();
+        let stranger: RepoSet = ["other".to_owned()].into_iter().collect();
+        assert!(matches!(
+            shard.simplify(Q::RepoSet(member)),
+            Q::Const(Const::MatchAll)
+        ));
+        assert!(matches!(
+            shard.simplify(Q::RepoSet(stranger)),
+            Q::Const(Const::MatchNothing)
+        ));
+    }
+
+    #[test]
+    fn repo_ids_resolve_by_repository_id() {
+        let (_dir, shard) = shard(repository());
+        let member: RepoIds = [RepoId::from(7), RepoId::from(9)].into_iter().collect();
+        let stranger: RepoIds = [RepoId::from(9)].into_iter().collect();
+        assert!(matches!(
+            shard.simplify(Q::RepoIds(member)),
+            Q::Const(Const::MatchAll)
+        ));
+        assert!(matches!(
+            shard.simplify(Q::RepoIds(stranger)),
+            Q::Const(Const::MatchNothing)
+        ));
+    }
+
+    #[test]
+    fn raw_config_filters_resolve_against_the_repository_flags() {
+        let (_dir, shard) = shard(Repository {
+            raw_config: BTreeMap::from([
+                ("public".to_owned(), "1".to_owned()),
+                ("fork".to_owned(), "0".to_owned()),
+            ]),
+            ..repository()
+        });
+        assert!(matches!(
+            simplified(&shard, "public:yes"),
+            Q::Const(Const::MatchAll)
+        ));
+        assert!(matches!(
+            simplified(&shard, "public:no"),
+            Q::Const(Const::MatchNothing)
+        ));
+        assert!(matches!(
+            simplified(&shard, "fork:no"),
+            Q::Const(Const::MatchAll)
+        ));
+        assert!(matches!(
+            simplified(&shard, "archived:no"),
+            Q::Const(Const::MatchAll)
+        ));
+        assert!(matches!(
+            simplified(&shard, "archived:yes"),
+            Q::Const(Const::MatchNothing)
+        ));
+    }
+
+    #[test]
+    fn meta_filters_match_the_metadata_field_value() {
+        let (_dir, shard) = shard(Repository {
+            metadata: RepoMetadata::Entries(BTreeMap::from([(
+                "owner".to_owned(),
+                "alice".to_owned(),
+            )])),
+            ..repository()
+        });
+        assert!(matches!(
+            simplified(&shard, "meta.owner:^ali"),
+            Q::Const(Const::MatchAll)
+        ));
+        assert!(matches!(
+            simplified(&shard, "meta.owner:bob"),
+            Q::Const(Const::MatchNothing)
+        ));
+        assert!(matches!(
+            simplified(&shard, "meta.team:alice"),
+            Q::Const(Const::MatchNothing)
+        ));
+    }
+
+    #[test]
+    fn meta_filters_never_match_a_repository_without_metadata() {
+        let (_dir, shard) = shard(repository());
+        assert!(matches!(
+            simplified(&shard, "meta.owner:.*"),
+            Q::Const(Const::MatchNothing)
+        ));
+    }
+
+    #[test]
+    fn language_present_in_the_shard_is_kept() {
+        let (_dir, shard) = shard(repository());
+        assert_eq!(simplified(&shard, "lang:go").to_string(), "lang:Go");
+    }
+
+    #[test]
+    fn language_absent_from_the_shard_matches_nothing() {
+        let (_dir, shard) = shard(repository());
+        assert!(matches!(
+            simplified(&shard, "lang:rust"),
+            Q::Const(Const::MatchNothing)
+        ));
+    }
+
+    #[test]
+    fn shard_with_only_tombstoned_repositories_matches_every_repository_atom() {
+        let (_dir, shard) = shard(Repository {
+            tombstone: Tombstone::Tombstoned,
+            ..repository()
+        });
+        assert!(matches!(
+            simplified(&shard, "repo:other"),
+            Q::Const(Const::MatchAll)
+        ));
+    }
+}

@@ -23,3 +23,15 @@ pub(crate) enum StaleRepos {
     #[default]
     Delete,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_exclude_archived_and_forks_and_delete_stale_repos() {
+        assert_eq!(ArchivedRepos::default(), ArchivedRepos::Exclude);
+        assert_eq!(ForkedRepos::default(), ForkedRepos::Exclude);
+        assert_eq!(StaleRepos::default(), StaleRepos::Delete);
+    }
+}

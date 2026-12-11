@@ -565,3 +565,458 @@ impl From<GitHubRepo> for GitHubRepoView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{FakeHost, Reply};
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: GitHubArgs,
+    }
+
+    fn args(argv: &[&str]) -> GitHubArgs {
+        <Cli as clap::Parser>::try_parse_from(
+            ["github", "--dest", "/data"]
+                .into_iter()
+                .chain(argv.iter().copied()),
+        )
+        .expect("parses")
+        .args
+    }
+
+    fn selection(argv: &[&str]) -> GitHubSelection {
+        GitHubSelection::try_from(&args(argv)).expect("selection")
+    }
+
+    fn view(json: &str) -> GitHubRepoView {
+        GitHubRepoView::from(serde_json::from_str::<GitHubRepo>(json).expect("repo json"))
+    }
+
+    const REPO: &str = r#"{
+        "name": "widget",
+        "full_name": "acme/widget",
+        "html_url": "https://github.com/acme/widget",
+        "clone_url": "https://github.com/acme/widget.git",
+        "fork": true,
+        "archived": true,
+        "private": true,
+        "visibility": "internal",
+        "topics": ["rust", "search"],
+        "stargazers_count": 10,
+        "watchers_count": 11,
+        "subscribers_count": 12,
+        "forks_count": 13,
+        "owner": {"login": "acme"}
+    }"#;
+
+    const MINIMAL: &str = r#"{
+        "name": "widget",
+        "full_name": "acme/widget",
+        "html_url": "https://github.com/acme/widget",
+        "clone_url": "https://github.com/acme/widget.git",
+        "archived": false
+    }"#;
+
+    #[test]
+    fn selection_requires_an_owner_on_github_com() {
+        assert!(matches!(
+            GitHubSelection::try_from(&args(&[])),
+            Err(GitHubError::MissingOwner)
+        ));
+    }
+
+    #[test]
+    fn selection_prefers_org_over_user() {
+        assert_eq!(
+            selection(&["--org", "acme", "--user", "bob"]).owner,
+            GitHubOwner::Org("acme".to_owned())
+        );
+        assert_eq!(
+            selection(&["--user", "bob"]).owner,
+            GitHubOwner::User("bob".to_owned())
+        );
+    }
+
+    #[test]
+    fn enterprise_url_alone_lists_the_authenticated_users_repos() {
+        assert_eq!(
+            selection(&["--url", "https://ghe.example.com"]).owner,
+            GitHubOwner::User(String::new())
+        );
+    }
+
+    #[test]
+    fn selection_flags_default_to_skipping_forks_and_keeping_archived() {
+        let defaults = selection(&["--org", "acme"]);
+        assert_eq!(defaults.forks, ForkedRepos::Exclude);
+        assert_eq!(defaults.archived, ArchivedRepos::Include);
+        let flagged = selection(&[
+            "--org",
+            "acme",
+            "--forks",
+            "--no-archived",
+            "--topic",
+            "a",
+            "--topic",
+            "b",
+            "--exclude-topic",
+            "c",
+            "--visibility",
+            "private",
+        ]);
+        assert_eq!(
+            flagged,
+            GitHubSelection {
+                owner: GitHubOwner::Org("acme".to_owned()),
+                forks: ForkedRepos::Include,
+                archived: ArchivedRepos::Exclude,
+                topics: vec!["a".to_owned(), "b".to_owned()],
+                exclude_topics: vec!["c".to_owned()],
+                visibility: vec!["private".to_owned()],
+            }
+        );
+    }
+
+    #[test]
+    fn parses_a_full_repository() {
+        assert_eq!(
+            view(REPO),
+            GitHubRepoView {
+                name: "widget".to_owned(),
+                full_name: "acme/widget".to_owned(),
+                html_url: "https://github.com/acme/widget".to_owned(),
+                clone_url: "https://github.com/acme/widget.git".to_owned(),
+                fork: ForkState::Fork,
+                archive: ArchiveState::Archived,
+                privacy: Privacy::Private,
+                visibility: GitHubVisibility::Reported("internal".to_owned()),
+                topics: vec!["rust".to_owned(), "search".to_owned()],
+                stars: RepoCount::Reported(10),
+                watchers: RepoCount::Reported(11),
+                subscribers: RepoCount::Reported(12),
+                forks: RepoCount::Reported(13),
+            }
+        );
+    }
+
+    #[test]
+    fn missing_optional_fields_are_unreported() {
+        let repo = view(MINIMAL);
+        assert_eq!(repo.fork, ForkState::Source);
+        assert_eq!(repo.archive, ArchiveState::Active);
+        assert_eq!(repo.privacy, Privacy::Public);
+        assert_eq!(repo.visibility, GitHubVisibility::Unreported);
+        assert!(repo.topics.is_empty());
+        assert_eq!(repo.stars, RepoCount::Unreported);
+        assert_eq!(repo.forks, RepoCount::Unreported);
+    }
+
+    #[test]
+    fn repository_without_archived_flag_does_not_parse() {
+        assert!(
+            serde_json::from_str::<GitHubRepo>(
+                r#"{"name":"a","full_name":"o/a","html_url":"h","clone_url":"c"}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn archived_repos_are_rejected_only_when_excluded() {
+        let archived = view(REPO);
+        let mut keep = selection(&["--org", "acme", "--forks"]);
+        assert_eq!(keep.admits(&archived), Admission::Admitted);
+        keep.archived = ArchivedRepos::Exclude;
+        assert_eq!(keep.admits(&archived), Admission::Rejected);
+    }
+
+    #[test]
+    fn forks_are_rejected_unless_included() {
+        let fork = view(REPO);
+        assert_eq!(
+            selection(&["--org", "acme"]).admits(&fork),
+            Admission::Rejected
+        );
+        assert_eq!(
+            selection(&["--org", "acme", "--forks"]).admits(&fork),
+            Admission::Admitted
+        );
+    }
+
+    #[test]
+    fn visibility_filter_matches_the_reported_visibility() {
+        let internal = view(REPO);
+        let unreported = view(MINIMAL);
+        let wants = |values: &[&str]| {
+            let mut argv = vec!["--org", "acme", "--forks"];
+            for value in values {
+                argv.extend(["--visibility", value]);
+            }
+            selection(&argv)
+        };
+        assert_eq!(
+            wants(&["public", "internal"]).admits(&internal),
+            Admission::Admitted
+        );
+        assert_eq!(wants(&["public"]).admits(&internal), Admission::Rejected);
+        assert_eq!(wants(&["public"]).admits(&unreported), Admission::Rejected);
+        assert_eq!(wants(&[""]).admits(&unreported), Admission::Admitted);
+    }
+
+    #[test]
+    fn topics_must_include_one_wanted_and_no_excluded_topic() {
+        let tagged = view(REPO);
+        let untagged = view(MINIMAL);
+        let base = ["--org", "acme", "--forks"];
+        let with =
+            |extra: &[&str]| selection(&base.iter().chain(extra).copied().collect::<Vec<_>>());
+        assert_eq!(
+            with(&["--topic", "go", "--topic", "rust"]).admits(&tagged),
+            Admission::Admitted
+        );
+        assert_eq!(
+            with(&["--topic", "go"]).admits(&tagged),
+            Admission::Rejected
+        );
+        assert_eq!(
+            with(&["--topic", "go"]).admits(&untagged),
+            Admission::Rejected
+        );
+        assert_eq!(
+            with(&["--exclude-topic", "search"]).admits(&tagged),
+            Admission::Rejected
+        );
+        assert_eq!(
+            with(&["--exclude-topic", "search"]).admits(&untagged),
+            Admission::Admitted
+        );
+        assert_eq!(
+            with(&["--topic", "rust", "--exclude-topic", "search"]).admits(&tagged),
+            Admission::Rejected
+        );
+    }
+
+    fn expected(pairs: &[(&'static str, &str)]) -> GitSettings {
+        let mut settings = GitSettings::default();
+        for (key, value) in pairs {
+            settings.set(key, (*value).to_owned());
+        }
+        settings
+    }
+
+    #[test]
+    fn settings_carry_web_url_name_flags_and_reported_counts() {
+        assert_eq!(
+            view(REPO).settings().expect("settings"),
+            expected(&[
+                ("zoekt.archived", "1"),
+                ("zoekt.fork", "1"),
+                ("zoekt.github-forks", "13"),
+                ("zoekt.github-stars", "10"),
+                ("zoekt.github-subscribers", "12"),
+                ("zoekt.github-watchers", "11"),
+                ("zoekt.name", "github.com/acme/widget"),
+                ("zoekt.public", "0"),
+                ("zoekt.web-url", "https://github.com/acme/widget"),
+                ("zoekt.web-url-type", "github"),
+            ])
+        );
+    }
+
+    #[test]
+    fn settings_omit_unreported_counts_and_use_the_hostname() {
+        let mut repo = view(MINIMAL);
+        repo.html_url = "https://ghe.example.com:8443/acme/widget".to_owned();
+        assert_eq!(
+            repo.settings().expect("settings"),
+            expected(&[
+                ("zoekt.archived", "0"),
+                ("zoekt.fork", "0"),
+                ("zoekt.name", "ghe.example.com/acme/widget"),
+                ("zoekt.public", "1"),
+                ("zoekt.web-url", "https://ghe.example.com:8443/acme/widget"),
+                ("zoekt.web-url-type", "github"),
+            ])
+        );
+    }
+
+    #[test]
+    fn settings_reject_an_unparseable_web_url() {
+        let mut repo = view(MINIMAL);
+        repo.html_url = "://bad".to_owned();
+        assert!(matches!(repo.settings(), Err(GitHubError::Url(_))));
+    }
+
+    #[test]
+    fn client_for_github_com_uses_the_public_api() {
+        let client = GitHubClient::new("", ApiAuth::Anonymous).expect("client");
+        assert_eq!(client.api_base.to_string(), "https://api.github.com/");
+        assert_eq!(client.host, "github.com");
+    }
+
+    #[test]
+    fn client_for_enterprise_uses_api_v3_at_the_root() {
+        for (url, base, host) in [
+            (
+                "https://ghe.example.com",
+                "https://ghe.example.com/api/v3/",
+                "ghe.example.com",
+            ),
+            (
+                "https://ghe.example.com/some/path/",
+                "https://ghe.example.com/api/v3/",
+                "ghe.example.com",
+            ),
+            (
+                "http://ghe.example.com:8080",
+                "http://ghe.example.com:8080/api/v3/",
+                "ghe.example.com:8080",
+            ),
+        ] {
+            let client = GitHubClient::new(url, ApiAuth::Anonymous).expect("client");
+            assert_eq!(client.api_base.to_string(), base, "{url}");
+            assert_eq!(client.host, host, "{url}");
+        }
+    }
+
+    #[test]
+    fn client_rejects_an_unparseable_url() {
+        assert!(matches!(
+            GitHubClient::new("://bad", ApiAuth::Anonymous),
+            Err(GitHubError::Url(_))
+        ));
+    }
+
+    fn link(value: &str) -> Reply {
+        Reply {
+            status: 200,
+            headers: vec![("link", value.to_owned())],
+            body: format!("[{MINIMAL}]"),
+        }
+    }
+
+    async fn next_page(link_header: &str) -> NextPage {
+        let host = FakeHost::start(vec![("/api/v3/users/bob/repos", link(link_header))]).await;
+        let client = GitHubClient::new(&host.base, ApiAuth::Anonymous).expect("client");
+        let url = client
+            .api_base
+            .parse_relative("users/bob/repos")
+            .expect("url");
+        let (repos, next) = client.page(&url).await.expect("page");
+        assert_eq!(repos.len(), 1);
+        next
+    }
+
+    #[tokio::test]
+    async fn next_page_comes_from_the_rel_next_link() {
+        assert_eq!(
+            next_page(
+                r#"<https://api.github.com/users/bob/repos?page=3>; rel="next", <https://api.github.com/users/bob/repos?page=9>; rel="last""#
+            )
+            .await,
+            NextPage::Page(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn since_stands_in_for_a_missing_page() {
+        assert_eq!(
+            next_page(r#"<https://api.github.com/users/bob/repos?since=42>; rel="next""#).await,
+            NextPage::Page(42)
+        );
+    }
+
+    #[tokio::test]
+    async fn links_without_a_usable_next_page_end_the_listing() {
+        for header in [
+            r#"<https://api.github.com/x?page=9>; rel="last""#,
+            r#"<https://api.github.com/x?page=2>; rel="prev""#,
+            r#"<https://api.github.com/x?cursor=abc&page=2>; rel="next""#,
+            r#"<https://api.github.com/x?page=0>; rel="next""#,
+            r#"<https://api.github.com/x?after=abc>; rel="next""#,
+            r#"<https://api.github.com/x?per_page=5>; rel="next""#,
+            r#"https://api.github.com/x?page=2; rel="next""#,
+            r#"<https://api.github.com/x?page=2>"#,
+            "",
+        ] {
+            assert_eq!(next_page(header).await, NextPage::Last, "{header}");
+        }
+    }
+
+    #[tokio::test]
+    async fn org_listing_follows_pages_and_asks_for_topics() {
+        let page = |n: u32, next: &str| Reply {
+            status: 200,
+            headers: if next.is_empty() {
+                Vec::new()
+            } else {
+                vec![("link", format!(r#"<{next}>; rel="next""#))]
+            },
+            body: format!(
+                r#"[{{"name":"r{n}","full_name":"acme/r{n}","html_url":"https://github.com/acme/r{n}","clone_url":"c","archived":false}}]"#
+            ),
+        };
+        let host = FakeHost::start(vec![
+            (
+                "/api/v3/orgs/acme/repos",
+                page(1, "https://ghe/api/v3/orgs/acme/repos?page=2"),
+            ),
+            (
+                "/api/v3/orgs/acme/repos?page=2",
+                page(2, "https://ghe/api/v3/orgs/acme/repos?page=3"),
+            ),
+            ("/api/v3/orgs/acme/repos?page=3", Reply::ok("[]")),
+        ])
+        .await;
+        let client = GitHubClient::new(&host.base, ApiAuth::Token(Secret::from("tok".to_owned())))
+            .expect("client");
+        let repos = client
+            .repos(&GitHubOwner::Org("acme".to_owned()))
+            .await
+            .expect("repos");
+        let names: Vec<&str> = repos.iter().map(|repo| repo.name.as_str()).collect();
+        assert_eq!(names, ["r1", "r2"]);
+        assert_eq!(
+            host.targets(),
+            [
+                "/api/v3/orgs/acme/repos",
+                "/api/v3/orgs/acme/repos?page=2",
+                "/api/v3/orgs/acme/repos?page=3"
+            ]
+        );
+        assert_eq!(host.header(0, "accept"), ORG_REPOS_ACCEPT);
+        assert_eq!(host.header(0, "authorization"), "Bearer tok");
+        assert_eq!(host.header(0, "user-agent"), USER_AGENT);
+        assert_eq!(host.header(0, "x-github-api-version"), API_VERSION);
+    }
+
+    #[tokio::test]
+    async fn authenticated_user_listing_uses_the_v3_media_type() {
+        let host = FakeHost::start(vec![("/api/v3/user/repos", Reply::ok("[]"))]).await;
+        let client = GitHubClient::new(&host.base, ApiAuth::Anonymous).expect("client");
+        let repos = client
+            .repos(&GitHubOwner::User(String::new()))
+            .await
+            .expect("repos");
+        assert!(repos.is_empty());
+        assert_eq!(host.targets(), ["/api/v3/user/repos"]);
+        assert_eq!(host.header(0, "accept"), MEDIA_TYPE_V3);
+        assert_eq!(host.header(0, "authorization"), "");
+    }
+
+    #[tokio::test]
+    async fn error_status_is_reported_with_the_url() {
+        let host = FakeHost::start(Vec::new()).await;
+        let client = GitHubClient::new(&host.base, ApiAuth::Anonymous).expect("client");
+        match client.repos(&GitHubOwner::User("bob".to_owned())).await {
+            Err(GitHubError::Status { url, status }) => {
+                assert_eq!(url, format!("{}/api/v3/users/bob/repos", host.base));
+                assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

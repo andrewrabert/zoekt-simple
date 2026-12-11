@@ -149,3 +149,92 @@ impl From<&[u8]> for Tokens {
         tokens
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokens(content: &[u8]) -> Vec<String> {
+        Tokens::from(content)
+            .iter()
+            .map(|token| String::from_utf8_lossy(token).into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn empty_content_has_no_tokens() {
+        assert!(tokens(b"").is_empty());
+    }
+
+    #[test]
+    fn shebang_becomes_interpreter_token_and_stays_in_content() {
+        assert_eq!(
+            tokens(b"#!/usr/bin/env python\nprint(x)\n"),
+            vec![
+                "SHEBANG#!python",
+                "(",
+                ")",
+                "#",
+                "/usr/bin/env",
+                "python",
+                "print",
+                "x",
+                "!"
+            ]
+        );
+    }
+
+    #[test]
+    fn direct_shebang_names_the_interpreter() {
+        assert_eq!(tokens(b"#!/bin/bash")[0], "SHEBANG#!bash");
+    }
+
+    #[test]
+    fn sgml_tags_and_attributes() {
+        assert_eq!(
+            tokens(b"<div class=\"a\" hidden>x</div>"),
+            vec!["<div>", "class=", "hidden", "</div>", "x"]
+        );
+    }
+
+    #[test]
+    fn sgml_comments_are_not_tags() {
+        assert_eq!(tokens(b"<!-- note -->"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn strings_comments_and_numbers_are_skipped() {
+        assert_eq!(
+            tokens(b"a = \"str\" // comment\n/* block */ b 0x1F 3.14f 'c'\n"),
+            vec!["a", "b", "="]
+        );
+    }
+
+    #[test]
+    fn punctuation_then_words_then_operators_then_remainders() {
+        assert_eq!(
+            tokens(b"if (x && y) { z << w; } ~"),
+            vec![
+                "(", ")", "{", ";", "}", "if", "x", "y", "z", "w", "&&", "<<", "~"
+            ]
+        );
+    }
+
+    #[test]
+    fn remainders_split_into_runes() {
+        assert_eq!(tokens("é!".as_bytes()), vec!["é", "!"]);
+        assert_eq!(
+            Tokens::from(&b"\xff\xfe"[..]).iter().collect::<Vec<_>>(),
+            vec![&b"\xff"[..], b"\xfe"]
+        );
+    }
+
+    #[test]
+    fn only_first_byte_limit_bytes_are_tokenized() {
+        let mut content = b"a ".repeat(BYTE_LIMIT / 2);
+        content.extend_from_slice(b"zzz");
+        let found = tokens(&content);
+        assert_eq!(found.len(), BYTE_LIMIT / 2);
+        assert!(found.iter().all(|token| token == "a"));
+    }
+}

@@ -422,3 +422,421 @@ impl From<Scope> for MatchSite {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zoekt_query::{CaseMode, Regexp, ResultType, Type};
+
+    use crate::match_tree::tests::{document, shard};
+
+    /// The tree as text: node kinds with their children, and substrings
+    /// with their corpus, pattern and (/i) case folding.
+    fn shape(tree: &MatchTree<'_>) -> String {
+        let list = |kind: &str, children: &[MatchTree<'_>]| {
+            let children: Vec<String> = children.iter().map(shape).collect();
+            format!("{kind}({})", children.join(", "))
+        };
+        match &tree.node {
+            Node::BruteForce(_) => "all".to_owned(),
+            Node::NoMatch(_) => "none".to_owned(),
+            Node::Language(_) => "lang".to_owned(),
+            Node::Repo(_) => "repo".to_owned(),
+            Node::Branch(_) => "branch".to_owned(),
+            Node::Substr(substr) => format!(
+                "{}:{}{}",
+                substr.corpus(),
+                String::from_utf8_lossy(substr.pattern().bytes()),
+                match substr.pattern().case() {
+                    Case::Sensitive => "",
+                    Case::Insensitive => "/i",
+                }
+            ),
+            Node::Regexp(_) => "regexp".to_owned(),
+            Node::Word(_) => "word".to_owned(),
+            Node::SymbolSubstr(symbol) => format!(
+                "sym({})",
+                String::from_utf8_lossy(symbol.substr().pattern().bytes())
+            ),
+            Node::SymbolRegexp(_) => "sym-regexp".to_owned(),
+            Node::And(children) => list("and", children),
+            Node::AndLine { children, .. } => list("and-line", children),
+            Node::Or(children) => list("or", children),
+            Node::Not(child) => format!("not({})", shape(child)),
+            Node::FileName(child) => format!("file-name({})", shape(child)),
+            Node::NoVisit(child) => format!("no-visit({})", shape(child)),
+        }
+    }
+
+    fn built(shard: &Shard, query: &str) -> String {
+        let q: Q = query.parse().unwrap();
+        shape(&MatchTreeBuilder::new(shard).build(&q).unwrap())
+    }
+
+    fn regexp(pattern: &str, case: Case) -> Q {
+        Q::Regexp(RegexpQuery {
+            regexp: Regexp::parse(pattern, Flags::PERL).unwrap(),
+            case,
+            scope: Scope::Content,
+        })
+    }
+
+    fn sample() -> (tempfile::TempDir, Shard) {
+        shard(vec![
+            document("main.go", "package main\nfunc hello() {}\n", &["main"]),
+            document("README", "hello world\n", &["main", "dev"]),
+        ])
+    }
+
+    #[test]
+    fn builds_substring_of_an_ngram_or_more_as_ngram_substring() {
+        let (_dir, shard) = sample();
+        assert_eq!(built(&shard, "hello"), "content:hello/i");
+        assert_eq!(built(&shard, "Hello"), "content:Hello");
+        assert_eq!(built(&shard, "file:main"), "filename:main/i");
+    }
+
+    #[test]
+    fn builds_substring_shorter_than_an_ngram_as_regexp() {
+        let (_dir, shard) = sample();
+        assert_eq!(built(&shard, "he"), "regexp");
+        assert_eq!(built(&shard, "file:go"), "regexp");
+    }
+
+    #[test]
+    fn builds_boolean_operators_around_their_children() {
+        let (_dir, shard) = sample();
+        assert_eq!(
+            built(&shard, "hello or world"),
+            "or(content:hello/i, content:world/i)"
+        );
+        assert_eq!(
+            built(&shard, "hello -world"),
+            "and(content:hello/i, not(content:world/i))"
+        );
+    }
+
+    #[test]
+    fn assigns_node_ids_to_children_before_their_parent() {
+        let (_dir, shard) = sample();
+        let q: Q = "hello world".parse().unwrap();
+        let tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let Node::And(children) = &tree.node else {
+            panic!("expected a conjunction, got {:?}", tree.node);
+        };
+        let ids: Vec<NodeId> = children.iter().map(|child| child.id).collect();
+        assert_eq!(ids, vec![NodeId(0), NodeId(1)]);
+        assert_eq!(tree.id, NodeId(2));
+    }
+
+    #[test]
+    fn single_line_conjunction_reserves_an_id_for_its_embedded_and() {
+        let (_dir, shard) = sample();
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let approx = builder
+            .approximate(
+                &Regexp::parse("hello.*world", Flags::PERL).unwrap(),
+                MatchSite::Content,
+                Case::Sensitive,
+            )
+            .unwrap();
+        let Node::AndLine { and, children } = &approx.tree.node else {
+            panic!(
+                "expected a single-line conjunction, got {:?}",
+                approx.tree.node
+            );
+        };
+        assert_eq!(
+            children.iter().map(|child| child.id).collect::<Vec<_>>(),
+            vec![NodeId(0), NodeId(2)]
+        );
+        assert_eq!(*and, NodeId(3));
+        assert_eq!(approx.tree.id, NodeId(4));
+        assert_eq!(approx.equivalence, Equivalence::Superset);
+        assert_eq!(approx.span, LineSpan::Single);
+    }
+
+    #[test]
+    fn literal_regexp_is_replaced_by_its_exact_substring() {
+        let (_dir, shard) = sample();
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let tree = builder.build(&regexp("hello", Case::Sensitive)).unwrap();
+        assert_eq!(shape(&tree), "content:hello");
+    }
+
+    #[test]
+    fn case_folded_literal_regexp_becomes_case_insensitive_substring() {
+        let (_dir, shard) = sample();
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let tree = builder
+            .build(&regexp("(?i)hello", Case::Sensitive))
+            .unwrap();
+        // Like Go's parser, a folded literal holds the minimum fold of each
+        // rune, which is upper case for ASCII letters.
+        assert_eq!(shape(&tree), "content:HELLO/i");
+    }
+
+    #[test]
+    fn alternation_of_literals_is_an_exact_disjunction() {
+        let (_dir, shard) = sample();
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let tree = builder
+            .build(&regexp("hello|world", Case::Sensitive))
+            .unwrap();
+        assert_eq!(shape(&tree), "or(content:hello, content:world)");
+    }
+
+    #[test]
+    fn alternation_with_an_unindexable_branch_prefilters_nothing() {
+        let (_dir, shard) = sample();
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let tree = builder.build(&regexp("hello|x+", Case::Sensitive)).unwrap();
+        assert_eq!(shape(&tree), "and(regexp, no-visit(all))");
+    }
+
+    #[test]
+    fn regexp_with_literal_prefix_is_prefiltered_by_its_substring() {
+        let (_dir, shard) = sample();
+        assert_eq!(
+            built(&shard, "hello+"),
+            "and(regexp, no-visit(content:hell/i))"
+        );
+        // "he" is shorter than an ngram, so nothing prefilters.
+        assert_eq!(built(&shard, "hel+o"), "and(regexp, no-visit(all))");
+        assert_eq!(
+            built(&shard, "hello[0-9]"),
+            "and(regexp, no-visit(content:hello/i))"
+        );
+    }
+
+    #[test]
+    fn single_line_regexp_is_prefiltered_by_a_line_conjunction() {
+        let (_dir, shard) = sample();
+        assert_eq!(
+            built(&shard, "hello.*world"),
+            "and(regexp, no-visit(and-line(content:hello/i, content:world/i)))"
+        );
+    }
+
+    #[test]
+    fn multi_line_regexp_is_prefiltered_by_a_plain_conjunction() {
+        let (_dir, shard) = sample();
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let tree = builder
+            .build(&regexp("hello\\nworld[0-9]", Case::Sensitive))
+            .unwrap();
+        assert_eq!(shape(&tree), "and(regexp, no-visit(content:hello\nworld))");
+        let tree = builder
+            .build(&regexp("hello(?s:.)*world", Case::Sensitive))
+            .unwrap();
+        assert_eq!(
+            shape(&tree),
+            "and(regexp, no-visit(and(content:hello, content:world)))"
+        );
+    }
+
+    #[test]
+    fn regexp_without_indexable_literals_scans_every_document() {
+        let (_dir, shard) = sample();
+        assert_eq!(built(&shard, "[a-z]+"), "and(regexp, no-visit(all))");
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let tree = builder.build(&regexp(".*", Case::Sensitive)).unwrap();
+        assert_eq!(shape(&tree), "and(regexp, no-visit(all))");
+    }
+
+    #[test]
+    fn repetition_of_at_least_one_keeps_exactness_only_when_unbounded() {
+        let (_dir, shard) = sample();
+        let mut builder = MatchTreeBuilder::new(&shard);
+        for (pattern, expected) in [
+            ("(hello)+", "content:hello"),
+            ("(hello){1,}", "content:hello"),
+            ("(hello){1}", "content:hello"),
+            ("(hello){1,3}", "and(regexp, no-visit(content:hello))"),
+            ("(hello){2,}", "and(regexp, no-visit(content:hello))"),
+            ("(hello){2}", "and(regexp, no-visit(content:hello))"),
+            ("(hello)*", "and(regexp, no-visit(all))"),
+            ("(hello)?", "and(regexp, no-visit(all))"),
+        ] {
+            let tree = builder.build(&regexp(pattern, Case::Sensitive)).unwrap();
+            assert_eq!(shape(&tree), expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn case_sensitive_word_boundary_literal_uses_the_word_matcher() {
+        let (_dir, shard) = sample();
+        assert_eq!(
+            built(&shard, "\\bHello\\b"),
+            "and(word, no-visit(content:Hello))"
+        );
+        assert_eq!(
+            built(&shard, "case:yes \\bhello\\b"),
+            "and(word, no-visit(content:hello))"
+        );
+    }
+
+    #[test]
+    fn case_insensitive_word_boundary_literal_uses_the_regexp_matcher() {
+        let (_dir, shard) = sample();
+        assert_eq!(
+            built(&shard, "\\bhello\\b"),
+            "and(regexp, no-visit(content:hello/i))"
+        );
+    }
+
+    #[test]
+    fn constants_build_match_all_and_match_nothing() {
+        let (_dir, shard) = sample();
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let all = builder.build(&Q::Const(Const::MatchAll)).unwrap();
+        let nothing = builder.build(&Q::Const(Const::MatchNothing)).unwrap();
+        assert_eq!(
+            (shape(&all), shape(&nothing)),
+            ("all".to_owned(), "none".to_owned())
+        );
+    }
+
+    #[test]
+    fn language_known_to_the_shard_builds_language_filter() {
+        let (_dir, shard) = sample();
+        assert_eq!(built(&shard, "lang:go"), "lang");
+    }
+
+    #[test]
+    fn language_absent_from_the_shard_matches_nothing() {
+        let (_dir, shard) = sample();
+        assert_eq!(built(&shard, "lang:python"), "none");
+    }
+
+    #[test]
+    fn repository_and_branch_filters_build_document_filters() {
+        let (_dir, shard) = sample();
+        assert_eq!(built(&shard, "repo:repo"), "repo");
+        assert_eq!(built(&shard, "repo:other"), "repo");
+        assert_eq!(built(&shard, "branch:dev"), "branch");
+        assert_eq!(built(&shard, "fork:no"), "repo");
+        let mut builder = MatchTreeBuilder::new(&shard);
+        let ids = builder
+            .build(&Q::RepoIds(
+                [zoekt_query::RepoId::from(7)].into_iter().collect(),
+            ))
+            .unwrap();
+        let set = builder
+            .build(&Q::RepoSet(["repo".to_owned()].into_iter().collect()))
+            .unwrap();
+        assert_eq!(
+            (shape(&ids), shape(&set)),
+            ("repo".to_owned(), "repo".to_owned())
+        );
+    }
+
+    #[test]
+    fn symbol_substring_of_an_ngram_or_more_is_restricted_to_symbols() {
+        let (_dir, shard) = sample();
+        assert_eq!(built(&shard, "sym:hello"), "sym(hello)");
+    }
+
+    #[test]
+    fn short_or_regexp_symbol_query_runs_a_symbol_regexp() {
+        let (_dir, shard) = sample();
+        assert_eq!(built(&shard, "sym:he"), "sym-regexp");
+        assert_eq!(built(&shard, "sym:hel+o"), "sym-regexp");
+    }
+
+    #[test]
+    fn file_name_result_type_wraps_its_child() {
+        let (_dir, shard) = sample();
+        assert_eq!(
+            built(&shard, "type:file hello"),
+            "file-name(content:hello/i)"
+        );
+    }
+
+    #[test]
+    fn file_match_result_type_is_its_child() {
+        let (_dir, shard) = sample();
+        let q = Q::Type(Type {
+            kind: ResultType::FileMatch,
+            child: TypeChild::Bound(Box::new("hello".parse().unwrap())),
+        });
+        let tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        assert_eq!(shape(&tree), "content:hello/i");
+    }
+
+    #[test]
+    fn unbound_result_type_is_a_missing_subquery() {
+        let (_dir, shard) = sample();
+        for kind in [ResultType::FileMatch, ResultType::FileName] {
+            let q = Q::Type(Type {
+                kind,
+                child: TypeChild::Unbound,
+            });
+            let err = MatchTreeBuilder::new(&shard).build(&q).unwrap_err();
+            assert!(
+                matches!(err, EvalError::MatchTree(MatchTreeError::NilQuery)),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn repository_result_type_must_be_resolved_first() {
+        let (_dir, shard) = sample();
+        let q: Q = "type:repo hello".parse().unwrap();
+        let err = MatchTreeBuilder::new(&shard).build(&q).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                EvalError::MatchTree(MatchTreeError::UnresolvedTypeRepo)
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn parse_time_queries_are_unsupported() {
+        let (_dir, shard) = sample();
+        for (q, expected) in [
+            (Q::Case(CaseMode::Yes), "*query.caseQ"),
+            (
+                Q::CaseScope(Box::new(Q::Const(Const::MatchAll))),
+                "*query.caseScope",
+            ),
+            (Q::OrOperator, "*query.orOperator"),
+        ] {
+            let err = MatchTreeBuilder::new(&shard).build(&q).unwrap_err();
+            let EvalError::MatchTree(MatchTreeError::UnsupportedQuery { go_type }) = err else {
+                panic!("expected an unsupported query, got {err:?}");
+            };
+            assert_eq!(go_type, expected);
+        }
+    }
+
+    #[test]
+    fn child_errors_fail_the_whole_tree() {
+        let (_dir, shard) = sample();
+        for q in [
+            Q::And(vec![Q::Const(Const::MatchAll), Q::OrOperator]),
+            Q::Or(vec![Q::OrOperator, Q::Const(Const::MatchAll)]),
+            Q::Not(Box::new(Q::OrOperator)),
+        ] {
+            let err = MatchTreeBuilder::new(&shard).build(&q).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    EvalError::MatchTree(MatchTreeError::UnsupportedQuery { .. })
+                ),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scope_other_than_file_name_searches_content() {
+        assert_eq!(MatchSite::from(Scope::FileName), MatchSite::FileName);
+        assert_eq!(MatchSite::from(Scope::Content), MatchSite::Content);
+        assert_eq!(MatchSite::from(Scope::Any), MatchSite::Content);
+    }
+}

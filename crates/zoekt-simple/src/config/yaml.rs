@@ -463,3 +463,280 @@ impl From<GitRepoYaml> for GitRepo {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mirrors(yaml: &str) -> Vec<MirrorSource> {
+        let parsed: ConfigYaml = serde_norway::from_str(yaml).expect("parses");
+        Config::try_from(parsed)
+            .expect("converts")
+            .mirrors
+            .into_iter()
+            .map(|entry| entry.0)
+            .collect()
+    }
+
+    fn only(yaml: &str) -> MirrorSource {
+        let mut sources = mirrors(yaml);
+        assert_eq!(sources.len(), 1);
+        sources.remove(0)
+    }
+
+    #[test]
+    fn text_duration_parses_with_go_syntax() {
+        assert_eq!(
+            NanoDuration::try_from(YamlDuration::Text("1m30s".to_owned())),
+            Ok(NanoDuration(90_000_000_000))
+        );
+        assert_eq!(
+            NanoDuration::try_from(YamlDuration::Text("0".to_owned())),
+            Ok(NanoDuration(0))
+        );
+    }
+
+    #[test]
+    fn integer_duration_is_invalid() {
+        assert_eq!(
+            NanoDuration::try_from(YamlDuration::Nanos(1_000_000_000)),
+            Err(ParseDurationError::Invalid("1000000000".to_owned()))
+        );
+    }
+
+    #[test]
+    fn unitless_text_duration_is_missing_its_unit() {
+        assert_eq!(
+            NanoDuration::try_from(YamlDuration::Text("15".to_owned())),
+            Err(ParseDurationError::MissingUnit("15".to_owned()))
+        );
+    }
+
+    #[test]
+    fn unknown_top_level_keys_are_ignored() {
+        let parsed: ConfigYaml =
+            serde_norway::from_str("surprise: 1\nlisten: x\n").expect("parses");
+        assert_eq!(parsed.listen, "x");
+    }
+
+    #[test]
+    fn github_mirror_defaults_exclude_archived_and_forks_and_delete_stale() {
+        let MirrorSource::GitHub(github) = only("mirrors:\n  - github:\n      org: acme\n") else {
+            panic!("expected GitHub");
+        };
+        assert_eq!(github.org, "acme");
+        assert_eq!(github.url, "");
+        assert_eq!(github.token, CredentialRef::default());
+        assert_eq!(github.archived, ArchivedRepos::Exclude);
+        assert_eq!(github.forks, ForkedRepos::Exclude);
+        assert_eq!(github.keep_deleted, StaleRepos::Delete);
+        assert_eq!(github.discover_orgs, OrgDiscovery::Configured);
+    }
+
+    #[test]
+    fn github_mirror_reads_every_field() {
+        let MirrorSource::GitHub(github) = only(
+            "mirrors:\n  - github:\n      org: o\n      user: u\n      orgs: [o1, o2]\n      users: [u1]\n      url: https://ghe.example.com\n      token: tok\n      name: ^n\n      exclude_repos: x\n      topics: [t1]\n      exclude_topics: [t2]\n      visibility: [private]\n      archived: true\n      forks: true\n      keep_deleted: true\n      discover_orgs: true\n      include: [o1]\n      exclude: [o2]\n",
+        ) else {
+            panic!("expected GitHub");
+        };
+        assert_eq!(github.org, "o");
+        assert_eq!(github.user, "u");
+        assert_eq!(github.orgs, ["o1", "o2"]);
+        assert_eq!(github.users, ["u1"]);
+        assert_eq!(github.url, "https://ghe.example.com");
+        assert_eq!(github.token, CredentialRef::from("tok".to_owned()));
+        assert_eq!(github.name, "^n");
+        assert_eq!(github.exclude_repos, "x");
+        assert_eq!(github.topics, ["t1"]);
+        assert_eq!(github.exclude_topics, ["t2"]);
+        assert_eq!(github.visibility, ["private"]);
+        assert_eq!(github.archived, ArchivedRepos::Include);
+        assert_eq!(github.forks, ForkedRepos::Include);
+        assert_eq!(github.keep_deleted, StaleRepos::Keep);
+        assert_eq!(github.discover_orgs, OrgDiscovery::Discover);
+        assert_eq!(github.include, ["o1"]);
+        assert_eq!(github.exclude, ["o2"]);
+    }
+
+    #[test]
+    fn gitlab_mirror_flags_map_to_selection_settings() {
+        let MirrorSource::GitLab(gitlab) = only(
+            "mirrors:\n  - gitlab:\n      url: https://gitlab.example.com\n      token: t\n      name: n\n      exclude_repos: e\n      only_public: true\n      exclude_user_repos: true\n      archived: true\n      keep_deleted: true\n",
+        ) else {
+            panic!("expected GitLab");
+        };
+        assert_eq!(gitlab.url, "https://gitlab.example.com");
+        assert_eq!(gitlab.token, CredentialRef::from("t".to_owned()));
+        assert_eq!(gitlab.name, "n");
+        assert_eq!(gitlab.exclude_repos, "e");
+        assert_eq!(gitlab.only_public, VisibilityScope::PublicOnly);
+        assert_eq!(gitlab.exclude_user_repos, UserRepos::Exclude);
+        assert_eq!(gitlab.archived, ArchivedRepos::Include);
+        assert_eq!(gitlab.keep_deleted, StaleRepos::Keep);
+
+        let MirrorSource::GitLab(defaults) = only("mirrors:\n  - gitlab: {}\n") else {
+            panic!("expected GitLab");
+        };
+        assert_eq!(defaults.only_public, VisibilityScope::All);
+        assert_eq!(defaults.exclude_user_repos, UserRepos::Include);
+        assert_eq!(defaults.archived, ArchivedRepos::Exclude);
+        assert_eq!(defaults.keep_deleted, StaleRepos::Delete);
+    }
+
+    #[test]
+    fn gitea_mirror_reads_its_fields() {
+        let MirrorSource::Gitea(gitea) = only(
+            "mirrors:\n  - gitea:\n      url: https://gitea.example.com\n      org: o\n      user: u\n      token: t\n      name: n\n      exclude_repos: e\n      topics: [a]\n      exclude_topics: [b]\n      archived: true\n      forks: true\n",
+        ) else {
+            panic!("expected Gitea");
+        };
+        assert_eq!(gitea.url, "https://gitea.example.com");
+        assert_eq!(gitea.org, "o");
+        assert_eq!(gitea.user, "u");
+        assert_eq!(gitea.token, CredentialRef::from("t".to_owned()));
+        assert_eq!(gitea.name, "n");
+        assert_eq!(gitea.exclude_repos, "e");
+        assert_eq!(gitea.topics, ["a"]);
+        assert_eq!(gitea.exclude_topics, ["b"]);
+        assert_eq!(gitea.archived, ArchivedRepos::Include);
+        assert_eq!(gitea.forks, ForkedRepos::Include);
+        assert_eq!(gitea.keep_deleted, StaleRepos::Delete);
+    }
+
+    #[test]
+    fn gerrit_mirror_flags_map_to_scopes() {
+        let MirrorSource::Gerrit(gerrit) = only(
+            "mirrors:\n  - gerrit:\n      url: https://review.example.com\n      credentials: c\n      name: n\n      exclude: e\n      active: true\n      fetch_meta_config: true\n      repo_name_format: project\n      keep_deleted: true\n",
+        ) else {
+            panic!("expected Gerrit");
+        };
+        assert_eq!(gerrit.url, "https://review.example.com");
+        assert_eq!(gerrit.credentials, CredentialRef::from("c".to_owned()));
+        assert_eq!(gerrit.name, "n");
+        assert_eq!(gerrit.exclude, "e");
+        assert_eq!(gerrit.active, ProjectStateScope::ActiveOnly);
+        assert_eq!(gerrit.fetch_meta_config, MetaConfig::Fetch);
+        assert_eq!(gerrit.repo_name_format, "project");
+        assert_eq!(gerrit.keep_deleted, StaleRepos::Keep);
+
+        let MirrorSource::Gerrit(defaults) = only("mirrors:\n  - gerrit: {}\n") else {
+            panic!("expected Gerrit");
+        };
+        assert_eq!(defaults.active, ProjectStateScope::All);
+        assert_eq!(defaults.fetch_meta_config, MetaConfig::Skip);
+    }
+
+    #[test]
+    fn bitbucket_server_mirror_reads_tls_setting() {
+        let MirrorSource::BitbucketServer(bitbucket) = only(
+            "mirrors:\n  - bitbucket_server:\n      url: https://bb.example.com\n      project: PRJ\n      credentials: c\n      project_type: PERSONAL\n      disable_tls: true\n      name: n\n      exclude: e\n",
+        ) else {
+            panic!("expected Bitbucket Server");
+        };
+        assert_eq!(bitbucket.url, "https://bb.example.com");
+        assert_eq!(bitbucket.project, "PRJ");
+        assert_eq!(bitbucket.credentials, CredentialRef::from("c".to_owned()));
+        assert_eq!(bitbucket.project_type, "PERSONAL");
+        assert_eq!(bitbucket.disable_tls, TlsVerification::Skip);
+        assert_eq!(bitbucket.name, "n");
+        assert_eq!(bitbucket.exclude, "e");
+        assert_eq!(bitbucket.keep_deleted, StaleRepos::Delete);
+
+        let MirrorSource::BitbucketServer(defaults) = only("mirrors:\n  - bitbucket_server: {}\n")
+        else {
+            panic!("expected Bitbucket Server");
+        };
+        assert_eq!(defaults.disable_tls, TlsVerification::Verify);
+    }
+
+    #[test]
+    fn gitiles_and_cgit_mirrors_read_url_name_and_exclude() {
+        let sources = mirrors(
+            "mirrors:\n  - gitiles:\n      url: https://g.example.com\n      name: n\n      exclude: e\n  - cgit:\n      url: https://c.example.com\n      name: m\n      exclude: f\n",
+        );
+        let [MirrorSource::Gitiles(gitiles), MirrorSource::CGit(cgit)] = sources.as_slice() else {
+            panic!("expected Gitiles then CGit, got {sources:?}");
+        };
+        assert_eq!(
+            (
+                gitiles.url.as_str(),
+                gitiles.name.as_str(),
+                gitiles.exclude.as_str()
+            ),
+            ("https://g.example.com", "n", "e")
+        );
+        assert_eq!(
+            (cgit.url.as_str(), cgit.name.as_str(), cgit.exclude.as_str()),
+            ("https://c.example.com", "m", "f")
+        );
+    }
+
+    #[test]
+    fn git_mirror_urls_are_plain_strings_or_detailed_entries() {
+        let MirrorSource::Git(git) = only(
+            "mirrors:\n  - git:\n      urls:\n        - https://example.com/a.git\n        - url: https://example.com/b.git\n          name: bee\n        - url: https://example.com/c.git\n        - name: nameless\n",
+        ) else {
+            panic!("expected git");
+        };
+        assert_eq!(
+            git.urls,
+            [
+                GitRepo::Url("https://example.com/a.git".to_owned()),
+                GitRepo::Detailed {
+                    url: "https://example.com/b.git".to_owned(),
+                    name: "bee".to_owned(),
+                },
+                GitRepo::Detailed {
+                    url: "https://example.com/c.git".to_owned(),
+                    name: String::new(),
+                },
+                GitRepo::Detailed {
+                    url: String::new(),
+                    name: "nameless".to_owned(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn entry_without_a_known_host_is_empty() {
+        assert!(matches!(only("mirrors:\n  - {}\n"), MirrorSource::Empty));
+        assert!(matches!(
+            only("mirrors:\n  - svn:\n      url: x\n"),
+            MirrorSource::Empty
+        ));
+    }
+
+    #[test]
+    fn first_host_in_go_switch_order_wins() {
+        assert!(matches!(
+            only(
+                "mirrors:\n  - git:\n      urls: [x]\n    gitlab:\n      url: y\n    github:\n      org: z\n"
+            ),
+            MirrorSource::GitHub(_)
+        ));
+        assert!(matches!(
+            only("mirrors:\n  - cgit:\n      url: x\n    gerrit:\n      url: y\n"),
+            MirrorSource::Gerrit(_)
+        ));
+        assert!(matches!(
+            only("mirrors:\n  - git:\n      urls: [x]\n    cgit:\n      url: y\n"),
+            MirrorSource::CGit(_)
+        ));
+    }
+
+    #[test]
+    fn mirrors_keep_their_configured_order() {
+        let sources =
+            mirrors("mirrors:\n  - gitlab: {url: a}\n  - github: {org: b}\n  - gitea: {url: c}\n");
+        assert!(matches!(
+            sources.as_slice(),
+            [
+                MirrorSource::GitLab(_),
+                MirrorSource::GitHub(_),
+                MirrorSource::Gitea(_)
+            ]
+        ));
+    }
+}

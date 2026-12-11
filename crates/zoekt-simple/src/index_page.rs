@@ -84,3 +84,81 @@ impl IntoResponse for UnknownIndex {
             .into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn names(yaml: &str) -> (Vec<IndexName>, IndexName) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        let config = Config::load(&path).unwrap();
+        (
+            config.resolved_indexes().into_keys().collect(),
+            config.resolved_default_index(),
+        )
+    }
+
+    #[test]
+    fn lists_each_index_with_its_web_ui_and_mcp_endpoint() {
+        let (names, default_index) =
+            names("indexes:\n  oss: {}\n  work: {}\ndefault_index: work\n");
+        let IndexPage(page) = IndexPage::new(&names, &default_index);
+        assert!(page.starts_with("<!DOCTYPE html><html>"));
+        assert!(page.contains(zoekt_http::HEAD_HTML));
+        assert!(page.ends_with("</tbody></table></div></body></html>"));
+        assert!(page.contains(concat!(
+            "<tr><td>oss</td>",
+            r#"<td><a href="/index/oss/">/index/oss/</a></td>"#,
+            "<td><code>/index/oss/mcp</code></td></tr>",
+            "<tr><td>work (default)</td>",
+            r#"<td><a href="/index/work/">/index/work/</a></td>"#,
+            "<td><code>/index/work/mcp</code></td></tr>",
+        )));
+    }
+
+    #[test]
+    fn escapes_index_names_as_go_html_escape_string() {
+        let (names, default_index) =
+            names("indexes:\n  \"a&b<c>'d\\\"\": {}\ndefault_index: other\n");
+        let IndexPage(page) = IndexPage::new(&names, &default_index);
+        let escaped = "a&amp;b&lt;c&gt;&#39;d&#34;";
+        assert!(page.contains(&format!("<tr><td>{escaped}</td>")), "{page}");
+        assert!(page.contains(&format!(r#"<a href="/index/{escaped}/">"#)));
+        assert!(page.contains(&format!("<code>/index/{escaped}/mcp</code>")));
+        assert!(!page.contains("(default)"));
+    }
+
+    #[test]
+    fn the_legacy_config_has_one_default_index() {
+        let (names, default_index) = names("");
+        let IndexPage(page) = IndexPage::new(&names, &default_index);
+        assert!(page.contains("<tr><td>default (default)</td>"));
+        assert_eq!(page.matches("<tr><td>").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn serves_the_page_as_html() {
+        let (names, default_index) = names("");
+        let response = IndexPage::new(&names, &default_index).into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
+    }
+
+    #[tokio::test]
+    async fn unknown_index_is_a_plain_text_not_found() {
+        let response = UnknownIndex::from("nope".to_owned()).into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers()[CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(response.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"unknown index \"nope\"\n");
+    }
+}

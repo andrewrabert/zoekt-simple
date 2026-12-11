@@ -34,3 +34,34 @@ impl Drop for RequestContext {
         self.0.cancel();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zoekt_index::ContextError;
+
+    #[tokio::test]
+    async fn runs_work_with_a_live_context_and_returns_its_value() {
+        let request = RequestContext::new();
+        let value = request.run(|ctx| ctx.check().map(|()| 42)).await;
+        assert_eq!(value, Ok(42));
+    }
+
+    #[test]
+    fn dropping_the_request_cancels_its_searches() {
+        let request = RequestContext::new();
+        let ctx = request.context().clone();
+        assert_eq!(ctx.check(), Ok(()));
+        drop(request);
+        assert_eq!(ctx.check(), Err(ContextError::Canceled));
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "search work panicked")]
+    async fn panicking_work_resumes_the_panic() {
+        let request = RequestContext::new();
+        request
+            .run(|_| -> () { panic!("search work panicked") })
+            .await;
+    }
+}

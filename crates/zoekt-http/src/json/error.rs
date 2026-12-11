@@ -36,3 +36,95 @@ impl IntoResponse for ApiError {
         (status, axum::Json(reply)).into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zoekt_index::ContextError;
+
+    async fn reply(err: ApiError) -> (StatusCode, serde_json::Value) {
+        let response = err.into_response();
+        let status = response.status();
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_TYPE],
+            "application/json"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn non_post_is_method_not_allowed() {
+        assert_eq!(
+            reply(ApiError::MethodNotAllowed).await,
+            (
+                StatusCode::METHOD_NOT_ALLOWED,
+                serde_json::json!({"Error": "only POST is supported"})
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn undecodable_body_is_bad_request() {
+        let decode = serde_json::from_str::<serde_json::Value>("{").unwrap_err();
+        let message = decode.to_string();
+        assert_eq!(
+            reply(ApiError::Decode(decode)).await,
+            (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "Error": message })
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_query_is_bad_request() {
+        assert_eq!(
+            reply(ApiError::MissingQuery).await,
+            (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"Error": "missing query"})
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn unparsable_query_is_bad_request() {
+        let parse = "(".parse::<zoekt_query::Q>().unwrap_err();
+        let message = parse.to_string();
+        assert_eq!(
+            reply(ApiError::from(parse)).await,
+            (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({ "Error": message })
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn overloaded_search_is_service_unavailable() {
+        assert_eq!(
+            reply(ApiError::from(SearchError::Overloaded)).await,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({"Error": "search rejected because the server is overloaded"})
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn other_search_failures_are_internal_errors() {
+        assert_eq!(
+            reply(ApiError::from(SearchError::Context(
+                ContextError::DeadlineExceeded
+            )))
+            .await,
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                serde_json::json!({"Error": "deadline exceeded"})
+            )
+        );
+    }
+}

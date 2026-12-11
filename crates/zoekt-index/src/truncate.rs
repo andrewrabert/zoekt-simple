@@ -104,3 +104,222 @@ impl FileMatch {
         MatchLimit(limit)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::file_match::{
+        Checksum, ChunkMatch, FileContent, FileName, FileVersion, LineFragmentMatch, LineMatch,
+        MatchSite, SubRepository, SurroundingLines, SymbolInfo,
+    };
+    use crate::options::DocLimit;
+    use crate::position::{ByteLen, ByteOffset, Column, LineNumber, LineOffset, Location, Range};
+    use crate::repository::RepoName;
+
+    fn file(name: &str, score: f64, matches: Matches) -> FileMatch {
+        FileMatch {
+            file_name: FileName::from(name.as_bytes().to_vec()),
+            repository: RepoName("repo".to_owned()),
+            sub_repository: SubRepository::Root,
+            version: FileVersion::Unbranched,
+            language: String::new(),
+            debug: String::new(),
+            branches: Vec::new(),
+            matches,
+            content: FileContent::Omitted,
+            checksum: Checksum::default(),
+            score,
+            repository_priority: 0.0,
+            repository_id: zoekt_query::RepoId::from(1),
+        }
+    }
+
+    fn line(number: u32, fragments: usize) -> LineMatch {
+        LineMatch {
+            line: b"line".to_vec(),
+            line_start: ByteOffset(0),
+            line_end: ByteOffset(4),
+            line_number: LineNumber(number),
+            before: SurroundingLines::Absent,
+            after: SurroundingLines::Absent,
+            file_name: MatchSite::Content,
+            score: 0.0,
+            debug_score: String::new(),
+            line_fragments: (0..fragments)
+                .map(|i| LineFragmentMatch {
+                    line_offset: LineOffset(i as u32),
+                    offset: ByteOffset(i as u32),
+                    match_length: ByteLen(1),
+                    symbol_info: SymbolInfo::NoSymbol,
+                })
+                .collect(),
+        }
+    }
+
+    fn range_on(line: u32) -> Range {
+        let at = Location {
+            byte_offset: ByteOffset(0),
+            line_number: LineNumber(line),
+            column: Column(1),
+        };
+        Range { start: at, end: at }
+    }
+
+    fn chunk(content: ChunkContent, lines: &[u32]) -> ChunkMatch {
+        ChunkMatch {
+            debug_score: String::new(),
+            content,
+            ranges: lines.iter().map(|&line| range_on(line)).collect(),
+            symbol_info: ChunkSymbolInfo::PerRange(vec![SymbolInfo::NoSymbol; lines.len()]),
+            file_name: MatchSite::Content,
+            content_start: Location::default(),
+            score: 0.0,
+            best_line_match: LineNumber(lines[0]),
+        }
+    }
+
+    fn names(files: &[FileMatch]) -> Vec<String> {
+        files
+            .iter()
+            .map(|file| file.file_name.to_string())
+            .collect()
+    }
+
+    fn fragment_counts(file: &FileMatch) -> Vec<usize> {
+        match &file.matches {
+            Matches::Lines(lines) => lines.iter().map(|line| line.line_fragments.len()).collect(),
+            Matches::Chunks(_) => panic!("expected line matches"),
+        }
+    }
+
+    #[test]
+    fn unset_limits_only_sort_by_score() {
+        let mut files = vec![
+            file("a.go", 1.0, Matches::Lines(vec![line(1, 3)])),
+            file("b.go", 3.0, Matches::Lines(vec![line(1, 3)])),
+            file("c.go", 2.0, Matches::Lines(vec![line(1, 3)])),
+        ];
+        FileMatch::sort_and_truncate(&mut files, &SearchOptions::default());
+        assert_eq!(names(&files), ["b.go", "c.go", "a.go"]);
+        assert_eq!(fragment_counts(&files[0]), [3]);
+    }
+
+    #[test]
+    fn document_limit_keeps_the_best_files() {
+        let mut files = vec![
+            file("a.go", 1.0, Matches::Lines(vec![line(1, 1)])),
+            file("b.go", 3.0, Matches::Lines(vec![line(1, 1)])),
+            file("c.go", 2.0, Matches::Lines(vec![line(1, 1)])),
+        ];
+        let opts = SearchOptions {
+            max_doc_display_count: DocLimit(2),
+            ..SearchOptions::default()
+        };
+        FileMatch::sort_and_truncate(&mut files, &opts);
+        assert_eq!(names(&files), ["b.go", "c.go"]);
+    }
+
+    #[test]
+    fn match_limit_cuts_fragments_lines_and_files() {
+        let mut files = vec![
+            file(
+                "a.go",
+                2.0,
+                Matches::Lines(vec![line(1, 2), line(2, 2), line(3, 1)]),
+            ),
+            file("b.go", 1.0, Matches::Lines(vec![line(1, 1)])),
+        ];
+        let opts = SearchOptions {
+            max_match_display_count: MatchLimit(3),
+            ..SearchOptions::default()
+        };
+        FileMatch::sort_and_truncate(&mut files, &opts);
+        assert_eq!(names(&files), ["a.go"]);
+        assert_eq!(fragment_counts(&files[0]), [2, 1]);
+    }
+
+    #[test]
+    fn match_limit_spans_files() {
+        let mut files = vec![
+            file("a.go", 2.0, Matches::Lines(vec![line(1, 2)])),
+            file("b.go", 1.0, Matches::Lines(vec![line(1, 1), line(2, 1)])),
+        ];
+        let opts = SearchOptions {
+            max_match_display_count: MatchLimit(3),
+            ..SearchOptions::default()
+        };
+        FileMatch::sort_and_truncate(&mut files, &opts);
+        assert_eq!(names(&files), ["a.go", "b.go"]);
+        assert_eq!(fragment_counts(&files[1]), [1]);
+    }
+
+    #[test]
+    fn match_limit_trims_chunk_ranges_content_and_symbols() {
+        let mut files = vec![file(
+            "a.go",
+            1.0,
+            Matches::Chunks(vec![chunk(
+                ChunkContent::Bytes(b"l1\nl2\nl3\n".to_vec()),
+                &[1, 2, 3],
+            )]),
+        )];
+        let opts = SearchOptions {
+            max_match_display_count: MatchLimit(1),
+            ..SearchOptions::default()
+        };
+        FileMatch::sort_and_truncate(&mut files, &opts);
+        let Matches::Chunks(chunks) = &files[0].matches else {
+            panic!("expected chunk matches");
+        };
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].content, ChunkContent::Bytes(b"l1\n".to_vec()));
+        assert_eq!(chunks[0].ranges.0, [range_on(1)]);
+        assert_eq!(
+            chunks[0].symbol_info,
+            ChunkSymbolInfo::PerRange(vec![SymbolInfo::NoSymbol])
+        );
+    }
+
+    #[test]
+    fn match_limit_keeps_chunk_content_when_ranges_share_a_line() {
+        let mut files = vec![file(
+            "a.go",
+            1.0,
+            Matches::Chunks(vec![
+                chunk(ChunkContent::Bytes(b"one\n".to_vec()), &[1, 1]),
+                chunk(ChunkContent::Bytes(b"five\n".to_vec()), &[5]),
+            ]),
+        )];
+        let opts = SearchOptions {
+            max_match_display_count: MatchLimit(1),
+            ..SearchOptions::default()
+        };
+        FileMatch::sort_and_truncate(&mut files, &opts);
+        let Matches::Chunks(chunks) = &files[0].matches else {
+            panic!("expected chunk matches");
+        };
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].content, ChunkContent::Bytes(b"one\n".to_vec()));
+        assert_eq!(chunks[0].ranges.len(), 1);
+    }
+
+    #[test]
+    fn match_limit_leaves_absent_chunk_content_absent() {
+        let mut files = vec![file(
+            "a.go",
+            1.0,
+            Matches::Chunks(vec![chunk(ChunkContent::Absent, &[1, 1, 1])]),
+        )];
+        let opts = SearchOptions {
+            max_match_display_count: MatchLimit(2),
+            ..SearchOptions::default()
+        };
+        FileMatch::sort_and_truncate(&mut files, &opts);
+        let Matches::Chunks(chunks) = &files[0].matches else {
+            panic!("expected chunk matches");
+        };
+        assert_eq!(chunks[0].content, ChunkContent::Absent);
+        assert_eq!(chunks[0].ranges.len(), 2);
+    }
+}

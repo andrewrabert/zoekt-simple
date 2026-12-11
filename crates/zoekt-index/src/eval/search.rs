@@ -379,3 +379,581 @@ fn add_repo(res: &mut SearchResult, repo: &Repository) {
     res.line_fragments
         .insert(repo.name.clone(), repo.line_fragment_template.clone());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::document::{Document, DocumentContent, Indexability, ShardDocument};
+    use crate::go_vec::GoVec;
+    use crate::metadata::ShardId;
+    use crate::repository::{CommitId, RepoName, RepositoryBranch, SubRepoPath};
+    use crate::shard::file::IndexFile;
+    use crate::shard::shard_builder::ShardBuilder;
+    use crate::time::Timestamp;
+
+    /// A loaded shard of repository "repo" (branch "main") holding the
+    /// given (name, content) documents in order; symbols are not extracted.
+    fn shard(documents: &[(&str, &str)]) -> (tempfile::TempDir, Shard) {
+        let repository = Repository {
+            id: zoekt_query::RepoId::from(7),
+            name: RepoName("repo".to_owned()),
+            branches: GoVec(vec![RepositoryBranch {
+                name: BranchName("main".to_owned()),
+                version: CommitId("abc123".to_owned()),
+            }]),
+            ..Repository::default()
+        };
+        let mut builder = ShardBuilder::new(
+            repository,
+            Timestamp::default(),
+            ShardId("shard".to_owned()),
+        )
+        .unwrap();
+        for (name, content) in documents {
+            let document = Document {
+                name: FileName::from(name.as_bytes().to_vec()),
+                sub_repo_path: SubRepoPath::default(),
+                branches: vec![BranchName("main".to_owned())],
+                content: DocumentContent::Bytes(content.as_bytes().to_vec()),
+            };
+            builder
+                .add(ShardDocument::classify(document, Indexability::Indexable))
+                .unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo_v16.00000.zoekt");
+        builder
+            .write(std::fs::File::create(&path).unwrap())
+            .unwrap();
+        let shard = Shard::load(IndexFile::open(&path).unwrap()).unwrap();
+        (dir, shard)
+    }
+
+    fn search(shard: &Shard, query: &str, opts: &SearchOptions) -> SearchResult {
+        let q: Q = query.parse().unwrap();
+        shard
+            .search(&SearchContext::background(), &q, opts)
+            .unwrap()
+    }
+
+    const DOCS: &[(&str, &str)] = &[
+        ("a.go", "package main\nfunc foo() {}\n"),
+        ("b/foo.rs", "fn main() { foo(); foo(); }\n"),
+        ("c.txt", "nothing here\nFOO bar\n"),
+    ];
+
+    /// (file name, [(line number, line text, [(line offset, length)])]) of
+    /// every file match, in result order.
+    type Summary = Vec<(String, Vec<(u32, String, Vec<(u32, u32)>)>)>;
+
+    fn summary(result: &SearchResult) -> Summary {
+        result
+            .files
+            .iter()
+            .map(|file| {
+                let Matches::Lines(lines) = &file.matches else {
+                    panic!("expected line matches");
+                };
+                let lines = lines
+                    .iter()
+                    .map(|line| {
+                        (
+                            line.line_number.0,
+                            String::from_utf8_lossy(&line.line).into_owned(),
+                            line.line_fragments
+                                .iter()
+                                .map(|fragment| (fragment.line_offset.0, fragment.match_length.0))
+                                .collect(),
+                        )
+                    })
+                    .collect();
+                (file.file_name.to_string(), lines)
+            })
+            .collect()
+    }
+
+    fn line(number: u32, text: &str, fragments: &[(u32, u32)]) -> (u32, String, Vec<(u32, u32)>) {
+        (number, text.to_owned(), fragments.to_vec())
+    }
+
+    #[test]
+    fn lowercase_substring_matches_case_insensitively_in_document_order() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo", &SearchOptions::default());
+        assert_eq!(
+            summary(&result),
+            vec![
+                (
+                    "a.go".to_owned(),
+                    vec![line(2, "func foo() {}\n", &[(5, 3)])]
+                ),
+                (
+                    "b/foo.rs".to_owned(),
+                    vec![line(
+                        1,
+                        "fn main() { foo(); foo(); }\n",
+                        &[(12, 3), (19, 3)]
+                    )]
+                ),
+                ("c.txt".to_owned(), vec![line(2, "FOO bar\n", &[(0, 3)])]),
+            ]
+        );
+        assert_eq!(result.stats.file_count, 3);
+        assert_eq!(result.stats.match_count, 3);
+        assert_eq!(result.stats.files_considered, 3);
+        assert_eq!(result.stats.shards_scanned, 1);
+    }
+
+    #[test]
+    fn file_matches_carry_repository_branch_version_and_language() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo", &SearchOptions::default());
+        let file = &result.files[0];
+        assert_eq!(file.repository, RepoName("repo".to_owned()));
+        assert_eq!(file.repository_id, zoekt_query::RepoId::from(7));
+        assert_eq!(file.sub_repository, SubRepository::Root);
+        assert_eq!(
+            file.version,
+            FileVersion::Commit(CommitId("abc123".to_owned()))
+        );
+        assert_eq!(file.branches, vec![BranchName("main".to_owned())]);
+        assert_eq!(file.language, "Go");
+        assert_eq!(file.content, FileContent::Omitted);
+        assert_eq!(
+            result
+                .files
+                .iter()
+                .map(|f| f.language.as_str())
+                .collect::<Vec<_>>(),
+            ["Go", "Rust", "Text"]
+        );
+    }
+
+    #[test]
+    fn line_match_records_byte_offsets_within_file() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo", &SearchOptions::default());
+        let Matches::Lines(lines) = &result.files[0].matches else {
+            panic!("expected line matches");
+        };
+        assert_eq!(lines[0].line_start, ByteOffset(13));
+        assert_eq!(lines[0].line_end, ByteOffset(27));
+        assert_eq!(lines[0].line_fragments[0].offset, ByteOffset(18));
+        assert_eq!(lines[0].file_name, MatchSite::Content);
+        assert_eq!(lines[0].before, crate::file_match::SurroundingLines::Absent);
+    }
+
+    #[test]
+    fn explicit_case_sensitivity_excludes_other_cases() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo case:yes", &SearchOptions::default());
+        assert_eq!(
+            summary(&result)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            ["a.go", "b/foo.rs"]
+        );
+    }
+
+    #[test]
+    fn file_query_matches_names_only() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "file:foo", &SearchOptions::default());
+        assert_eq!(
+            summary(&result),
+            vec![("b/foo.rs".to_owned(), vec![line(0, "b/foo.rs", &[(2, 3)])])]
+        );
+        let Matches::Lines(lines) = &result.files[0].matches else {
+            panic!("expected line matches");
+        };
+        assert_eq!(lines[0].file_name, MatchSite::FileName);
+    }
+
+    #[test]
+    fn negated_query_excludes_every_matching_file() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "-foo", &SearchOptions::default());
+        assert!(result.files.is_empty());
+        assert_eq!(result.stats.files_considered, 3);
+    }
+
+    #[test]
+    fn negated_file_filter_drops_named_files() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo -file:rs", &SearchOptions::default());
+        assert_eq!(
+            summary(&result)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            ["a.go", "c.txt"]
+        );
+    }
+
+    #[test]
+    fn language_filter_restricts_to_detected_language() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo lang:go", &SearchOptions::default());
+        assert_eq!(
+            summary(&result)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>(),
+            ["a.go"]
+        );
+    }
+
+    #[test]
+    fn conjunction_requires_every_term_and_reports_each_fragment() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo bar", &SearchOptions::default());
+        assert_eq!(
+            summary(&result),
+            vec![(
+                "c.txt".to_owned(),
+                vec![line(2, "FOO bar\n", &[(0, 3), (4, 3)])]
+            )]
+        );
+    }
+
+    #[test]
+    fn disjunction_sorts_lines_of_a_file_by_score() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo or nothing", &SearchOptions::default());
+        let Matches::Lines(lines) = &result.files[2].matches else {
+            panic!("expected line matches");
+        };
+        assert_eq!(
+            lines
+                .iter()
+                .map(|l| (l.line_number.0, l.score))
+                .collect::<Vec<_>>(),
+            vec![(1, 501.0), (2, 500.5)]
+        );
+        assert_eq!(result.stats.match_count, 4);
+    }
+
+    #[test]
+    fn quoted_query_is_a_regexp_with_an_empty_group() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "\"main()\"", &SearchOptions::default());
+        assert_eq!(
+            summary(&result),
+            vec![
+                (
+                    "a.go".to_owned(),
+                    vec![line(1, "package main\n", &[(8, 4)])]
+                ),
+                (
+                    "b/foo.rs".to_owned(),
+                    vec![line(1, "fn main() { foo(); foo(); }\n", &[(3, 4)])]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn branch_filter_matches_only_indexed_branches() {
+        let (_dir, shard) = shard(DOCS);
+        let main = search(&shard, "branch:main foo", &SearchOptions::default());
+        assert_eq!(main.files.len(), 3);
+        assert_eq!(main.files[0].branches, vec![BranchName("main".to_owned())]);
+        let dev = search(&shard, "branch:dev foo", &SearchOptions::default());
+        assert!(dev.files.is_empty());
+    }
+
+    #[test]
+    fn repository_filter_that_excludes_the_shard_scans_nothing() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "repo:other foo", &SearchOptions::default());
+        assert!(result.files.is_empty());
+        assert_eq!(result.stats.shards_scanned, 0);
+        assert!(result.repo_urls.is_empty());
+
+        let matching = search(&shard, "repo:repo foo", &SearchOptions::default());
+        assert_eq!(matching.files.len(), 3);
+    }
+
+    #[test]
+    fn missing_ngram_prunes_the_shard() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "zzz", &SearchOptions::default());
+        assert!(result.files.is_empty());
+        assert_eq!(result.stats.shards_skipped_filter, 1);
+        assert_eq!(result.stats.shards_scanned, 0);
+        assert_eq!(result.stats.files_considered, 0);
+    }
+
+    #[test]
+    fn default_scoring_ranks_name_and_word_matches_with_doc_order_tiebreak() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo", &SearchOptions::default());
+        assert_eq!(
+            result.files.iter().map(|f| f.score).collect::<Vec<_>>(),
+            vec![5_000_000_010.0, 7_000_000_007.5, 5_000_000_005.0]
+        );
+        let names = search(&shard, "file:foo", &SearchOptions::default());
+        assert_eq!(names.files[0].score, 60_000_000_007.5);
+    }
+
+    #[test]
+    fn debug_score_explains_file_score() {
+        let (_dir, shard) = shard(DOCS);
+        let opts = SearchOptions {
+            debug_score: crate::options::DebugScore::Record,
+            ..SearchOptions::default()
+        };
+        let result = search(&shard, "foo", &opts);
+        assert_eq!(
+            result
+                .files
+                .iter()
+                .map(|f| f.debug.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "score: 500 (repo-rank: 0, file-rank: 1.00) <- fragment:500.00",
+                "score: 700 (repo-rank: 0, file-rank: 0.75) <- atom(2):200.00, fragment:500.00",
+                "score: 500 (repo-rank: 0, file-rank: 0.50) <- fragment:500.00",
+            ]
+        );
+    }
+
+    #[test]
+    fn bm25_scoring_favors_more_occurrences() {
+        let (_dir, shard) = shard(DOCS);
+        let opts = SearchOptions {
+            scoring: Scoring::Bm25,
+            ..SearchOptions::default()
+        };
+        let result = search(&shard, "foo", &opts);
+        let scores: Vec<f64> = result.files.iter().map(|f| f.score).collect();
+        assert_eq!(
+            scores,
+            vec![0.9737914967967385, 1.856598984771574, 1.0752411575562701]
+        );
+    }
+
+    #[test]
+    fn chunk_layout_reports_ranges_with_rune_columns_and_context() {
+        let (_dir, shard) = shard(DOCS);
+        let opts = SearchOptions {
+            match_layout: MatchLayout::Chunks,
+            num_context_lines: crate::options::ContextLines(1),
+            ..SearchOptions::default()
+        };
+        let result = search(&shard, "foo", &opts);
+        let Matches::Chunks(chunks) = &result.files[0].matches else {
+            panic!("expected chunk matches");
+        };
+        assert_eq!(chunks.len(), 1);
+        let chunk = &chunks[0];
+        assert_eq!(
+            chunk.content,
+            crate::file_match::ChunkContent::Bytes(b"package main\nfunc foo() {}\n".to_vec())
+        );
+        assert_eq!(chunk.best_line_match, crate::position::LineNumber(2));
+        assert_eq!(
+            chunk.content_start.line_number,
+            crate::position::LineNumber(1)
+        );
+        assert_eq!(chunk.ranges.len(), 1);
+        let range = chunk.ranges[0];
+        assert_eq!(
+            (
+                range.start.byte_offset,
+                range.start.line_number.0,
+                range.start.column.0
+            ),
+            (ByteOffset(18), 2, 6)
+        );
+        assert_eq!(
+            (
+                range.end.byte_offset,
+                range.end.line_number.0,
+                range.end.column.0
+            ),
+            (ByteOffset(21), 2, 9)
+        );
+        assert_eq!(result.stats.match_count, 4, "chunks count their ranges");
+    }
+
+    #[test]
+    fn context_lines_fill_before_and_after() {
+        let (_dir, shard) = shard(DOCS);
+        let opts = SearchOptions {
+            num_context_lines: crate::options::ContextLines(1),
+            ..SearchOptions::default()
+        };
+        let result = search(&shard, "foo", &opts);
+        let Matches::Lines(lines) = &result.files[0].matches else {
+            panic!("expected line matches");
+        };
+        assert_eq!(
+            lines[0].before,
+            crate::file_match::SurroundingLines::Lines(b"package main\n".to_vec())
+        );
+        assert_eq!(
+            lines[0].after,
+            crate::file_match::SurroundingLines::Lines(Vec::new())
+        );
+    }
+
+    #[test]
+    fn whole_option_includes_file_content() {
+        let (_dir, shard) = shard(DOCS);
+        let opts = SearchOptions {
+            whole: WholeFile::Include,
+            ..SearchOptions::default()
+        };
+        let result = search(&shard, "bar", &opts);
+        assert_eq!(
+            result.files[0].content,
+            FileContent::Whole(b"nothing here\nFOO bar\n".to_vec())
+        );
+    }
+
+    #[test]
+    fn doc_count_estimate_counts_files_without_matching() {
+        let (_dir, shard) = shard(DOCS);
+        let opts = SearchOptions {
+            estimate_doc_count: ResultKind::DocCountEstimate,
+            ..SearchOptions::default()
+        };
+        let result = search(&shard, "foo", &opts);
+        assert!(result.files.is_empty());
+        assert_eq!(result.stats.shard_files_considered, 3);
+    }
+
+    #[test]
+    fn shard_match_limit_skips_remaining_files() {
+        let (_dir, shard) = shard(DOCS);
+        let opts = SearchOptions {
+            shard_max_match_count: crate::options::MatchLimit(1),
+            ..SearchOptions::default()
+        };
+        let result = search(&shard, "foo", &opts);
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.stats.files_skipped, 2);
+        assert_eq!(result.stats.files_skipped_due_to_cancellation, 0);
+    }
+
+    #[test]
+    fn repository_match_limit_skips_files_of_the_same_repository() {
+        let (_dir, shard) = shard(DOCS);
+        let opts = SearchOptions {
+            shard_repo_max_match_count: crate::options::MatchLimit(2),
+            ..SearchOptions::default()
+        };
+        let result = search(&shard, "foo", &opts);
+        assert_eq!(
+            result
+                .files
+                .iter()
+                .map(|f| f.file_name.to_string())
+                .collect::<Vec<_>>(),
+            ["a.go", "b/foo.rs"]
+        );
+        assert_eq!(result.stats.files_skipped, 1);
+    }
+
+    #[test]
+    fn canceled_context_skips_the_shard() {
+        let (_dir, shard) = shard(DOCS);
+        let ctx = SearchContext::background().with_cancel();
+        ctx.cancel();
+        let q: Q = "foo".parse().unwrap();
+        let result = shard.search(&ctx, &q, &SearchOptions::default()).unwrap();
+        assert!(result.files.is_empty());
+        assert_eq!(result.stats.shards_skipped, 1);
+    }
+
+    #[test]
+    fn unresolved_type_repo_query_is_an_error() {
+        let (_dir, shard) = shard(DOCS);
+        let q: Q = "type:repo foo".parse().unwrap();
+        let err = shard
+            .search(&SearchContext::background(), &q, &SearchOptions::default())
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            EvalError::MatchTree(crate::MatchTreeError::UnresolvedTypeRepo)
+        ));
+    }
+
+    #[test]
+    fn filename_result_type_reports_whole_names() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "type:filename foo", &SearchOptions::default());
+        assert_eq!(
+            summary(&result),
+            vec![
+                ("a.go".to_owned(), vec![line(0, "a.go", &[(0, 4)])]),
+                ("b/foo.rs".to_owned(), vec![line(0, "b/foo.rs", &[(0, 8)])]),
+                ("c.txt".to_owned(), vec![line(0, "c.txt", &[(0, 5)])]),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_shard_returns_empty_result() {
+        let (_dir, shard) = shard(&[]);
+        let result = search(&shard, "foo", &SearchOptions::default());
+        assert!(result.files.is_empty());
+        assert_eq!(result.stats, Stats::default());
+        assert!(result.repo_urls.is_empty());
+    }
+
+    #[test]
+    fn result_lists_url_templates_of_searched_repositories() {
+        let (_dir, shard) = shard(DOCS);
+        let result = search(&shard, "foo", &SearchOptions::default());
+        assert_eq!(
+            result.repo_urls.into_iter().collect::<Vec<_>>(),
+            vec![(
+                RepoName("repo".to_owned()),
+                crate::repository::FileUrlTemplate::default()
+            )]
+        );
+        assert_eq!(result.line_fragments.len(), 1);
+    }
+
+    #[test]
+    fn scores_sort_descending_with_nan_equal() {
+        use std::cmp::Ordering;
+        assert_eq!(by_score_descending(2.0, 1.0), Ordering::Less);
+        assert_eq!(by_score_descending(1.0, 2.0), Ordering::Greater);
+        assert_eq!(by_score_descending(1.0, 1.0), Ordering::Equal);
+        assert_eq!(by_score_descending(f64::NAN, 1.0), Ordering::Equal);
+    }
+
+    #[test]
+    fn version_is_the_commit_of_the_lowest_matching_branch() {
+        let repository = Repository {
+            branches: GoVec(vec![
+                RepositoryBranch {
+                    name: BranchName("main".to_owned()),
+                    version: CommitId("aaa".to_owned()),
+                },
+                RepositoryBranch {
+                    name: BranchName("dev".to_owned()),
+                    version: CommitId("bbb".to_owned()),
+                },
+            ]),
+            ..Repository::default()
+        };
+        assert_eq!(
+            version_at(&repository, BranchMask(0)),
+            FileVersion::Unbranched
+        );
+        assert_eq!(
+            version_at(&repository, BranchMask(0b10)),
+            FileVersion::Commit(CommitId("bbb".to_owned()))
+        );
+        assert_eq!(
+            version_at(&repository, BranchMask(0b11)),
+            FileVersion::Commit(CommitId("aaa".to_owned()))
+        );
+    }
+}

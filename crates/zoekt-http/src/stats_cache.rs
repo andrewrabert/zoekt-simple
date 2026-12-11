@@ -50,3 +50,78 @@ impl StatsCache {
         Ok(list.stats)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zoekt_index::{ContextError, IndexDir};
+
+    fn empty_index() -> (tempfile::TempDir, DirectorySearcher) {
+        let dir = tempfile::tempdir().unwrap();
+        let searcher = DirectorySearcher::new(IndexDir::from(dir.path().to_path_buf()));
+        (dir, searcher)
+    }
+
+    fn cached(repos: usize, age: Duration) -> StatsCache {
+        StatsCache {
+            last: Mutex::new(CachedStats::Fetched {
+                stats: RepoStats {
+                    repos,
+                    ..Default::default()
+                },
+                fetched_at: Instant::now() - age,
+            }),
+        }
+    }
+
+    #[test]
+    fn first_fetch_lists_the_index_and_remembers_it() {
+        let (_dir, searcher) = empty_index();
+        let cache = StatsCache::default();
+        let stats = cache
+            .fetch(&SearchContext::background(), &searcher)
+            .unwrap();
+        assert_eq!(stats.repos, 0);
+        assert!(matches!(
+            *cache.last.lock().unwrap(),
+            CachedStats::Fetched { .. }
+        ));
+    }
+
+    #[test]
+    fn fresh_statistics_are_reused() {
+        let (_dir, searcher) = empty_index();
+        let cache = cached(7, Duration::from_secs(1));
+        let stats = cache
+            .fetch(&SearchContext::background(), &searcher)
+            .unwrap();
+        assert_eq!(stats.repos, 7);
+    }
+
+    #[test]
+    fn stale_statistics_are_refreshed() {
+        let (_dir, searcher) = empty_index();
+        let cache = cached(7, Duration::from_secs(31));
+        let stats = cache
+            .fetch(&SearchContext::background(), &searcher)
+            .unwrap();
+        assert_eq!(stats.repos, 0);
+    }
+
+    #[test]
+    fn failed_refresh_keeps_nothing_cached() {
+        let (_dir, searcher) = empty_index();
+        let cache = StatsCache::default();
+        let ctx = SearchContext::background().with_cancel();
+        ctx.cancel();
+        let err = cache.fetch(&ctx, &searcher).unwrap_err();
+        assert!(
+            matches!(err, SearchError::Context(ContextError::Canceled)),
+            "{err:?}"
+        );
+        assert!(matches!(
+            *cache.last.lock().unwrap(),
+            CachedStats::Unfetched
+        ));
+    }
+}

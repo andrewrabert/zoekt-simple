@@ -918,3 +918,606 @@ impl From<LocationJson> for Location {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use zoekt_index::{
+        BranchName, ContentCharset, FeatureVersion, FileUrlTemplate, FormatVersion, LanguageCode,
+        RepoSource, RepoUrl, ReposMap, RepositoryBranch, ShardId, TenantId, Timestamp,
+        ZoektVersion,
+    };
+    use zoekt_query::RepoId;
+
+    fn minimal_file() -> FileMatch {
+        FileMatch {
+            file_name: FileName::from(b"a.go".to_vec()),
+            repository: RepoName("r".to_owned()),
+            sub_repository: SubRepository::Root,
+            version: FileVersion::Unbranched,
+            language: String::new(),
+            debug: String::new(),
+            branches: Vec::new(),
+            matches: Matches::Lines(Vec::new()),
+            content: FileContent::Omitted,
+            checksum: Checksum([0; 8]),
+            score: 0.0,
+            repository_priority: 0.0,
+            repository_id: RepoId::from(0),
+        }
+    }
+
+    fn symbol() -> Symbol {
+        Symbol {
+            sym: "Foo".to_owned(),
+            kind: "function".to_owned(),
+            parent: "Bar".to_owned(),
+            parent_kind: "class".to_owned(),
+        }
+    }
+
+    fn line_match() -> LineMatch {
+        LineMatch {
+            line: b"hello".to_vec(),
+            line_start: ByteOffset(10),
+            line_end: ByteOffset(15),
+            line_number: LineNumber(2),
+            before: SurroundingLines::Lines(b"prev\n".to_vec()),
+            after: SurroundingLines::Absent,
+            file_name: MatchSite::Content,
+            score: 1.5,
+            debug_score: "dbg".to_owned(),
+            line_fragments: GoVec::from(vec![LineFragmentMatch {
+                line_offset: LineOffset(1),
+                offset: ByteOffset(11),
+                match_length: ByteLen(3),
+                symbol_info: SymbolInfo::Symbol(symbol()),
+            }]),
+        }
+    }
+
+    fn location(byte_offset: u32, line_number: u32, column: u32) -> Location {
+        Location {
+            byte_offset: ByteOffset(byte_offset),
+            line_number: LineNumber(line_number),
+            column: Column(column),
+        }
+    }
+
+    fn chunk_match() -> ChunkMatch {
+        ChunkMatch {
+            debug_score: String::new(),
+            content: ChunkContent::Bytes(b"chunk".to_vec()),
+            ranges: GoVec::from(vec![
+                Range {
+                    start: location(0, 1, 1),
+                    end: location(2, 1, 3),
+                },
+                Range {
+                    start: location(3, 1, 4),
+                    end: location(5, 1, 6),
+                },
+            ]),
+            symbol_info: ChunkSymbolInfo::PerRange(vec![
+                SymbolInfo::NoSymbol,
+                SymbolInfo::Symbol(symbol()),
+            ]),
+            file_name: MatchSite::FileName,
+            content_start: location(0, 1, 1),
+            score: 2.0,
+            best_line_match: LineNumber(1),
+        }
+    }
+
+    fn full_file() -> FileMatch {
+        FileMatch {
+            sub_repository: SubRepository::Sub {
+                name: RepoName("sub".to_owned()),
+                path: SubRepoPath("vendor/sub".to_owned()),
+            },
+            version: FileVersion::Commit(CommitId("abc".to_owned())),
+            language: "Go".to_owned(),
+            debug: "why".to_owned(),
+            branches: vec![BranchName("main".to_owned())],
+            matches: Matches::Lines(vec![line_match()]),
+            content: FileContent::Whole(b"hi".to_vec()),
+            checksum: Checksum(*b"12345678"),
+            score: 3.25,
+            repository_priority: 0.5,
+            repository_id: RepoId::from(9),
+            ..minimal_file()
+        }
+    }
+
+    fn reply_round_trip(result: &SearchResult) -> Result<SearchResult, ReplyError> {
+        let text = serde_json::to_string(&SearchReply {
+            result: SearchResultJson::from(result),
+        })
+        .unwrap();
+        let reply: SearchReply<'_> = serde_json::from_str(&text).unwrap();
+        SearchResult::try_from(reply.result)
+    }
+
+    #[test]
+    fn bytes_are_standard_padded_base64() {
+        let bytes = Base64Bytes(Cow::Borrowed(b"hi"));
+        assert_eq!(serde_json::to_value(&bytes).unwrap(), json!("aGk="));
+        let decoded: Base64Bytes<'_> = serde_json::from_str("\"aGk=\"").unwrap();
+        assert_eq!(decoded.0.as_ref(), b"hi");
+    }
+
+    #[test]
+    fn malformed_base64_fails_to_decode() {
+        assert!(serde_json::from_str::<Base64Bytes<'_>>("\"!!\"").is_err());
+    }
+
+    #[test]
+    fn empty_result_has_null_files_and_empty_url_maps() {
+        let value = serde_json::to_value(SearchResultJson::from(&SearchResult::default())).unwrap();
+        assert_eq!(value["Files"], json!(null));
+        assert_eq!(value["RepoURLs"], json!({}));
+        assert_eq!(value["LineFragments"], json!({}));
+        assert_eq!(value["FlushReason"], json!(0));
+        assert_eq!(value["Duration"], json!(0));
+    }
+
+    #[test]
+    fn statistics_are_flattened_into_the_result() {
+        let result = SearchResult {
+            stats: Stats {
+                match_count: 4,
+                content_bytes_loaded: u64::MAX,
+                wait: NanoDuration(12),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let value = serde_json::to_value(SearchResultJson::from(&result)).unwrap();
+        assert_eq!(value["MatchCount"], json!(4));
+        assert_eq!(value["ContentBytesLoaded"], json!(i64::MAX));
+        assert_eq!(value["Wait"], json!(12));
+        assert!(value.get("Stats").is_none());
+    }
+
+    #[test]
+    fn repo_urls_and_line_fragments_are_keyed_by_repository() {
+        let result = SearchResult {
+            repo_urls: BTreeMap::from([(
+                RepoName("r".to_owned()),
+                FileUrlTemplate("https://r/{{.Path}}".to_owned()),
+            )]),
+            line_fragments: BTreeMap::from([(
+                RepoName("r".to_owned()),
+                LineFragmentTemplate("#L{{.LineNumber}}".to_owned()),
+            )]),
+            ..Default::default()
+        };
+        let value = serde_json::to_value(SearchResultJson::from(&result)).unwrap();
+        assert_eq!(value["RepoURLs"], json!({"r": "https://r/{{.Path}}"}));
+        assert_eq!(value["LineFragments"], json!({"r": "#L{{.LineNumber}}"}));
+    }
+
+    #[test]
+    fn minimal_file_omits_every_empty_optional_field() {
+        let value = serde_json::to_value(FileMatchJson::from(&minimal_file())).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "FileName": "a.go",
+                "Repository": "r",
+                "Language": "",
+                "Checksum": "AAAAAAAAAAA="
+            })
+        );
+    }
+
+    #[test]
+    fn full_file_serializes_every_field() {
+        let value = serde_json::to_value(FileMatchJson::from(&full_file())).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "FileName": "a.go",
+                "Repository": "r",
+                "SubRepositoryName": "sub",
+                "SubRepositoryPath": "vendor/sub",
+                "Version": "abc",
+                "Language": "Go",
+                "Debug": "why",
+                "Branches": ["main"],
+                "LineMatches": [{
+                    "Line": "aGVsbG8=",
+                    "LineStart": 10,
+                    "LineEnd": 15,
+                    "LineNumber": 2,
+                    "Before": "cHJldgo=",
+                    "After": null,
+                    "FileName": false,
+                    "Score": 1.5,
+                    "DebugScore": "dbg",
+                    "LineFragments": [{
+                        "LineOffset": 1,
+                        "Offset": 11,
+                        "MatchLength": 3,
+                        "SymbolInfo": {
+                            "Sym": "Foo",
+                            "Kind": "function",
+                            "Parent": "Bar",
+                            "ParentKind": "class"
+                        }
+                    }]
+                }],
+                "Content": "aGk=",
+                "Checksum": "MTIzNDU2Nzg=",
+                "Score": 3.25,
+                "RepositoryPriority": 0.5,
+                "RepositoryID": 9
+            })
+        );
+    }
+
+    #[test]
+    fn empty_whole_content_is_omitted() {
+        let file = FileMatch {
+            content: FileContent::Whole(Vec::new()),
+            ..minimal_file()
+        };
+        let value = serde_json::to_value(FileMatchJson::from(&file)).unwrap();
+        assert!(value.get("Content").is_none());
+    }
+
+    #[test]
+    fn invalid_utf8_file_name_is_written_with_replacement_characters() {
+        let file = FileMatch {
+            file_name: FileName::from(b"a\xffb".to_vec()),
+            ..minimal_file()
+        };
+        let value = serde_json::to_value(FileMatchJson::from(&file)).unwrap();
+        assert_eq!(value["FileName"], json!("a\u{FFFD}b"));
+    }
+
+    #[test]
+    fn chunk_matches_serialize_ranges_and_per_range_symbols() {
+        let value = serde_json::to_value(ChunkMatchJson::from(&chunk_match())).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "DebugScore": "",
+                "Content": "Y2h1bms=",
+                "Ranges": [
+                    {
+                        "Start": {"ByteOffset": 0, "LineNumber": 1, "Column": 1},
+                        "End": {"ByteOffset": 2, "LineNumber": 1, "Column": 3}
+                    },
+                    {
+                        "Start": {"ByteOffset": 3, "LineNumber": 1, "Column": 4},
+                        "End": {"ByteOffset": 5, "LineNumber": 1, "Column": 6}
+                    }
+                ],
+                "SymbolInfo": [
+                    null,
+                    {"Sym": "Foo", "Kind": "function", "Parent": "Bar", "ParentKind": "class"}
+                ],
+                "FileName": true,
+                "ContentStart": {"ByteOffset": 0, "LineNumber": 1, "Column": 1},
+                "Score": 2.0,
+                "BestLineMatch": 1
+            })
+        );
+    }
+
+    #[test]
+    fn chunk_without_content_ranges_or_symbols_serializes_nulls() {
+        let chunk = ChunkMatch {
+            content: ChunkContent::Absent,
+            ranges: GoVec::default(),
+            symbol_info: ChunkSymbolInfo::Unset,
+            ..chunk_match()
+        };
+        let value = serde_json::to_value(ChunkMatchJson::from(&chunk)).unwrap();
+        assert_eq!(value["Content"], json!(null));
+        assert_eq!(value["Ranges"], json!(null));
+        assert_eq!(value["SymbolInfo"], json!(null));
+    }
+
+    #[test]
+    fn search_result_with_line_matches_round_trips() {
+        let result = SearchResult {
+            stats: Stats {
+                file_count: 1,
+                duration: NanoDuration(77),
+                ..Default::default()
+            },
+            files: GoVec::from(vec![full_file(), minimal_file()]),
+            repo_urls: BTreeMap::from([(
+                RepoName("r".to_owned()),
+                FileUrlTemplate("u".to_owned()),
+            )]),
+            line_fragments: BTreeMap::new(),
+        };
+        let decoded = reply_round_trip(&result).unwrap();
+        assert_eq!(decoded.stats, result.stats);
+        assert_eq!(decoded.files.to_vec(), result.files.to_vec());
+        assert_eq!(decoded.repo_urls, result.repo_urls);
+        assert_eq!(decoded.line_fragments, result.line_fragments);
+    }
+
+    #[test]
+    fn search_result_with_chunk_matches_round_trips() {
+        let file = FileMatch {
+            matches: Matches::Chunks(vec![chunk_match()]),
+            ..minimal_file()
+        };
+        let result = SearchResult {
+            files: GoVec::from(vec![file]),
+            ..Default::default()
+        };
+        let decoded = reply_round_trip(&result).unwrap();
+        assert_eq!(decoded.files.to_vec(), result.files.to_vec());
+    }
+
+    #[test]
+    fn unknown_flush_reason_is_rejected() {
+        let json = StatsJson {
+            flush_reason: 3,
+            ..Default::default()
+        };
+        let err = Stats::try_from(json).unwrap_err();
+        assert!(matches!(err, ReplyError::FlushReason(3)));
+        assert_eq!(err.to_string(), "unknown flush reason 3");
+    }
+
+    #[test]
+    fn negative_byte_counts_decode_as_zero() {
+        let json = StatsJson {
+            content_bytes_loaded: -1,
+            index_bytes_loaded: -5,
+            ..Default::default()
+        };
+        let stats = Stats::try_from(json).unwrap();
+        assert_eq!(stats.content_bytes_loaded, 0);
+        assert_eq!(stats.index_bytes_loaded, 0);
+    }
+
+    #[test]
+    fn checksum_of_the_wrong_length_is_rejected() {
+        let json: FileMatchJson<'_> = serde_json::from_str(r#"{"Checksum":"AAAAAA=="}"#).unwrap();
+        let err = FileMatch::try_from(json).unwrap_err();
+        assert!(matches!(err, ReplyError::Checksum(4)));
+        assert_eq!(err.to_string(), "checksum has 4 bytes, expected 8");
+    }
+
+    #[test]
+    fn file_without_matches_decodes_as_no_line_matches() {
+        let json: FileMatchJson<'_> =
+            serde_json::from_str(r#"{"FileName":"f","Checksum":"AAAAAAAAAAA="}"#).unwrap();
+        let file = FileMatch::try_from(json).unwrap();
+        assert_eq!(file.matches, Matches::Lines(Vec::new()));
+        assert_eq!(file.sub_repository, SubRepository::Root);
+        assert_eq!(file.version, FileVersion::Unbranched);
+        assert_eq!(file.content, FileContent::Omitted);
+    }
+
+    #[test]
+    fn empty_sub_repository_name_and_version_decode_as_absent() {
+        let json: FileMatchJson<'_> = serde_json::from_str(
+            r#"{"SubRepositoryName":"","SubRepositoryPath":"p","Version":"","Checksum":"AAAAAAAAAAA="}"#,
+        )
+        .unwrap();
+        let file = FileMatch::try_from(json).unwrap();
+        assert_eq!(file.sub_repository, SubRepository::Root);
+        assert_eq!(file.version, FileVersion::Unbranched);
+    }
+
+    #[test]
+    fn search_reply_wraps_the_result() {
+        let value = serde_json::to_value(SearchReply::default()).unwrap();
+        assert_eq!(value["Result"]["Files"], json!(null));
+    }
+
+    fn repository() -> Repository {
+        let mut sub = Repository::default();
+        sub.name = RepoName("sub".to_owned());
+        sub.raw_config = BTreeMap::from([("ignored".to_owned(), "x".to_owned())]);
+
+        let mut repo = Repository::default();
+        repo.tenant_id = TenantId(2);
+        repo.id = RepoId::from(5);
+        repo.name = RepoName("r".to_owned());
+        repo.url = RepoUrl("https://r".to_owned());
+        repo.metadata = RepoMetadata::Entries(BTreeMap::from([("k".to_owned(), "v".to_owned())]));
+        repo.source = RepoSource("/src/r".to_owned());
+        repo.branches = GoVec::from(vec![RepositoryBranch {
+            name: BranchName("main".to_owned()),
+            version: CommitId("abc".to_owned()),
+        }]);
+        repo.sub_repo_map = BTreeMap::from([(SubRepoPath("vendor/sub".to_owned()), sub)]);
+        repo.commit_url_template = zoekt_index::CommitUrlTemplate("c".to_owned());
+        repo.file_url_template = FileUrlTemplate("f".to_owned());
+        repo.line_fragment_template = LineFragmentTemplate("l".to_owned());
+        repo.raw_config = BTreeMap::from([("a".to_owned(), "b".to_owned())]);
+        repo.rank = zoekt_index::Rank(3);
+        repo.index_options = zoekt_index::IndexOptionsHash("hash".to_owned());
+        repo.has_symbols = SymbolIndex::Indexed;
+        repo.tombstone = Tombstone::Tombstoned;
+        repo.latest_commit_date =
+            Timestamp::from(chrono::DateTime::parse_from_rfc3339("2024-01-02T03:04:05Z").unwrap());
+        repo.skipped_files = SkippedFiles {
+            binary: SkippedFileCount {
+                total: 2,
+                default_branch: 0,
+            },
+            ..Default::default()
+        };
+        repo
+    }
+
+    #[test]
+    fn repository_serializes_with_go_field_names() {
+        let value = serde_json::to_value(RepositoryJson::from(&repository())).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "TenantID": 2,
+                "ID": 5,
+                "Name": "r",
+                "URL": "https://r",
+                "Metadata": {"k": "v"},
+                "Source": "/src/r",
+                "Branches": [{"Name": "main", "Version": "abc"}],
+                "SubRepoMap": {
+                    "vendor/sub": {
+                        "TenantID": 0,
+                        "ID": 0,
+                        "Name": "sub",
+                        "URL": "",
+                        "Metadata": null,
+                        "Source": "",
+                        "Branches": null,
+                        "SubRepoMap": null,
+                        "CommitURLTemplate": "",
+                        "FileURLTemplate": "",
+                        "LineFragmentTemplate": "",
+                        "RawConfig": null,
+                        "Rank": 0,
+                        "IndexOptions": "",
+                        "HasSymbols": false,
+                        "Tombstone": false,
+                        "LatestCommitDate": "0001-01-01T00:00:00Z"
+                    }
+                },
+                "CommitURLTemplate": "c",
+                "FileURLTemplate": "f",
+                "LineFragmentTemplate": "l",
+                "RawConfig": {"a": "b"},
+                "Rank": 3,
+                "IndexOptions": "hash",
+                "HasSymbols": true,
+                "Tombstone": true,
+                "LatestCommitDate": "2024-01-02T03:04:05Z",
+                "SkippedFiles": {"Binary": {"Total": 2}}
+            })
+        );
+    }
+
+    #[test]
+    fn default_repository_has_empty_maps_and_no_skipped_files() {
+        let value = serde_json::to_value(RepositoryJson::from(&Repository::default())).unwrap();
+        assert_eq!(value["SubRepoMap"], json!({}));
+        assert_eq!(value["RawConfig"], json!({}));
+        assert_eq!(value["Metadata"], json!(null));
+        assert_eq!(value["Branches"], json!(null));
+        assert!(value.get("SkippedFiles").is_none());
+    }
+
+    #[test]
+    fn index_metadata_serializes_with_go_field_names() {
+        let metadata = IndexMetadata {
+            index_format_version: FormatVersion(16),
+            index_feature_version: FeatureVersion(12),
+            index_min_reader_version: FeatureVersion(12),
+            index_time: Timestamp::from(
+                chrono::DateTime::parse_from_rfc3339("2024-01-02T03:04:05-05:00").unwrap(),
+            ),
+            plain_ascii: ContentCharset::PlainAscii,
+            language_map: BTreeMap::from([("Go".to_owned(), LanguageCode(1))]),
+            zoekt_version: ZoektVersion("v1".to_owned()),
+            id: ShardId("id".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_value(IndexMetadataJson::from(&metadata)).unwrap(),
+            json!({
+                "IndexFormatVersion": 16,
+                "IndexFeatureVersion": 12,
+                "IndexMinReaderVersion": 12,
+                "IndexTime": "2024-01-02T03:04:05-05:00",
+                "PlainASCII": true,
+                "LanguageMap": {"Go": 1},
+                "ZoektVersion": "v1",
+                "ID": "id"
+            })
+        );
+    }
+
+    #[test]
+    fn repo_list_with_entries_serializes_repos_and_null_map() {
+        let list = RepoList {
+            repos: ListedRepos::Entries(vec![RepoListEntry {
+                repository: Repository::default(),
+                index_metadata: IndexMetadata::default(),
+                stats: RepoStats {
+                    repos: 1,
+                    index_bytes: u64::MAX,
+                    ..Default::default()
+                },
+            }]),
+            repos_map: ListedReposMap::Unset,
+            crashes: 1,
+            stats: RepoStats::default(),
+        };
+        let value = serde_json::to_value(RepoListJson::from(&list)).unwrap();
+        assert_eq!(value["ReposMap"], json!(null));
+        assert_eq!(value["Crashes"], json!(1));
+        assert_eq!(value["Repos"].as_array().unwrap().len(), 1);
+        assert_eq!(value["Repos"][0]["Stats"]["Repos"], json!(1));
+        assert_eq!(value["Repos"][0]["Stats"]["IndexBytes"], json!(i64::MAX));
+    }
+
+    #[test]
+    fn repo_list_with_map_serializes_minimal_entries_by_id() {
+        let list = RepoList {
+            repos: ListedRepos::Unset,
+            repos_map: ListedReposMap::Entries(ReposMap(std::collections::HashMap::from([
+                (
+                    RepoId::from(7),
+                    MinimalRepoListEntry {
+                        has_symbols: SymbolIndex::Indexed,
+                        branches: GoVec::from(vec![RepositoryBranch {
+                            name: BranchName("main".to_owned()),
+                            version: CommitId("abc".to_owned()),
+                        }]),
+                        index_time_unix: 1_700_000_000,
+                    },
+                ),
+                (
+                    RepoId::from(3),
+                    MinimalRepoListEntry {
+                        has_symbols: SymbolIndex::Absent,
+                        branches: GoVec::default(),
+                        index_time_unix: 0,
+                    },
+                ),
+            ]))),
+            crashes: 0,
+            stats: RepoStats::default(),
+        };
+        let value = serde_json::to_value(RepoListJson::from(&list)).unwrap();
+        assert_eq!(value["Repos"], json!(null));
+        assert_eq!(
+            value["ReposMap"],
+            json!({
+                "3": {"HasSymbols": false, "Branches": null, "IndexTimeUnix": 0},
+                "7": {
+                    "HasSymbols": true,
+                    "Branches": [{"Name": "main", "Version": "abc"}],
+                    "IndexTimeUnix": 1_700_000_000
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn list_reply_decodes_a_go_reply() {
+        let reply: ListReply = serde_json::from_str(
+            r#"{"List":{"Repos":[{"Repository":{"Name":"r","LatestCommitDate":"2024-01-02T03:04:05Z"},"IndexMetadata":{"IndexTime":"2024-01-02T03:04:05Z"},"Stats":{"Documents":4}}],"ReposMap":null,"Crashes":0,"Stats":{"Repos":1}}}"#,
+        )
+        .unwrap();
+        let repos = reply.list.repos.unwrap();
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].repository.name, "r");
+        assert_eq!(repos[0].stats.documents, 4);
+        assert_eq!(reply.list.stats.repos, 1);
+        assert!(reply.list.repos_map.is_none());
+    }
+}

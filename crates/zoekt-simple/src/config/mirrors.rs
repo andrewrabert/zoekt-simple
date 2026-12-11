@@ -392,3 +392,324 @@ impl Mirrors {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::config::mirror_entry::GitRepo;
+    use crate::config::yaml::ConfigYaml;
+
+    fn entries(yaml: &str) -> Vec<MirrorEntry> {
+        let parsed: ConfigYaml = serde_norway::from_str(yaml).expect("parses");
+        Config::try_from(parsed).expect("converts").mirrors
+    }
+
+    async fn resolve(yaml: &str, repo_dir: &Path) -> Result<Mirroring, ConvertError> {
+        Mirrors::resolve(
+            &entries(yaml),
+            repo_dir,
+            SelfExe::current().expect("current exe"),
+        )
+        .await
+    }
+
+    async fn enabled(yaml: &str) -> Mirrors {
+        match resolve(yaml, Path::new("/data/repos")).await {
+            Ok(Mirroring::Enabled(mirrors)) => mirrors,
+            other => panic!("expected mirrors, got {other:?}"),
+        }
+    }
+
+    fn github_owners(mirrors: &Mirrors) -> Vec<GitHubOwner> {
+        mirrors
+            .invocations
+            .iter()
+            .filter_map(|invocation| match invocation {
+                MirrorInvocation::GitHub { owner, .. } => Some(owner.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn no_entries_disable_mirroring() {
+        assert!(matches!(
+            resolve("{}", Path::new("/data")).await,
+            Ok(Mirroring::Disabled)
+        ));
+        assert!(matches!(
+            resolve("mirrors:\n  - {}\n  - github: {}\n", Path::new("/data")).await,
+            Ok(Mirroring::Disabled)
+        ));
+    }
+
+    #[tokio::test]
+    async fn github_entry_expands_to_orgs_then_users() {
+        let mirrors =
+            enabled("mirrors:\n  - github: {orgs: [o1, o2], org: o3, users: [u1], user: u2}\n")
+                .await;
+        assert_eq!(
+            github_owners(&mirrors),
+            [
+                GitHubOwner::Org("o1".to_owned()),
+                GitHubOwner::Org("o2".to_owned()),
+                GitHubOwner::Org("o3".to_owned()),
+                GitHubOwner::User("u1".to_owned()),
+                GitHubOwner::User("u2".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn github_include_and_exclude_lists_filter_owners() {
+        let mirrors = enabled(
+            "mirrors:\n  - github: {orgs: [a, b, c], users: [d], include: [a, b, d], exclude: [b]}\n",
+        )
+        .await;
+        assert_eq!(
+            github_owners(&mirrors),
+            [
+                GitHubOwner::Org("a".to_owned()),
+                GitHubOwner::User("d".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn github_owner_with_empty_name_and_no_url_is_inert() {
+        let mirrors = enabled("mirrors:\n  - github: {users: [\"\"]}\n").await;
+        assert!(matches!(
+            mirrors.invocations.as_slice(),
+            [MirrorInvocation::Inert]
+        ));
+        let mirrors =
+            enabled("mirrors:\n  - github: {url: \"https://ghe.example.com\", users: [\"\"]}\n")
+                .await;
+        assert_eq!(github_owners(&mirrors), [GitHubOwner::User(String::new())]);
+    }
+
+    #[tokio::test]
+    async fn hosts_without_url_are_inert() {
+        let mirrors = enabled(
+            "mirrors:\n  - gitlab: {}\n  - gitea: {}\n  - gerrit: {}\n  - bitbucket_server: {}\n  - gitiles: {}\n  - cgit: {}\n",
+        )
+        .await;
+        assert_eq!(mirrors.invocations.len(), 6);
+        assert!(
+            mirrors
+                .invocations
+                .iter()
+                .all(|invocation| matches!(invocation, MirrorInvocation::Inert))
+        );
+    }
+
+    #[tokio::test]
+    async fn each_host_with_url_gets_its_invocation() {
+        let mirrors = enabled(
+            "mirrors:\n  - gitlab: {url: a}\n  - gitea: {url: b}\n  - gerrit: {url: c}\n  - bitbucket_server: {url: d}\n  - gitiles: {url: e}\n  - cgit: {url: f}\n  - git: {urls: [g, {url: h, name: n}]}\n",
+        )
+        .await;
+        assert!(matches!(
+            mirrors.invocations.as_slice(),
+            [
+                MirrorInvocation::GitLab {
+                    token: SecretFile::Unset,
+                    ..
+                },
+                MirrorInvocation::Gitea {
+                    token: SecretFile::Unset,
+                    ..
+                },
+                MirrorInvocation::Gerrit {
+                    http_credentials: SecretFile::Unset,
+                    ..
+                },
+                MirrorInvocation::BitbucketServer {
+                    credentials: SecretFile::Unset,
+                    ..
+                },
+                MirrorInvocation::Gitiles { .. },
+                MirrorInvocation::CGit { .. },
+                MirrorInvocation::GitClone { .. },
+                MirrorInvocation::GitClone { .. },
+            ]
+        ));
+    }
+
+    #[tokio::test]
+    async fn git_mirror_with_empty_url_is_an_error() {
+        let result = resolve(
+            "mirrors:\n  - git: {urls: [ok, {name: nameless}]}\n",
+            Path::new("/data"),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ConvertError::EmptyGitUrl)),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn credentials_are_written_to_files_that_live_as_long_as_the_mirrors() {
+        let mirrors = enabled(
+            "mirrors:\n  - github: {org: a, token: gh}\n  - gitlab: {url: x, token: gl}\n  - gerrit: {url: y, credentials: \"user:pw\"}\n",
+        )
+        .await;
+        let paths: Vec<PathBuf> = mirrors
+            .invocations
+            .iter()
+            .map(|invocation| match invocation {
+                MirrorInvocation::GitHub {
+                    token: SecretFile::Path(path),
+                    ..
+                }
+                | MirrorInvocation::GitLab {
+                    token: SecretFile::Path(path),
+                    ..
+                }
+                | MirrorInvocation::Gerrit {
+                    http_credentials: SecretFile::Path(path),
+                    ..
+                } => path.clone(),
+                other => panic!("expected a credential file, got {other:?}"),
+            })
+            .collect();
+        let contents: Vec<String> = paths
+            .iter()
+            .map(|path| std::fs::read_to_string(path).expect("read"))
+            .collect();
+        assert_eq!(contents, ["gh", "gl", "user:pw"]);
+        drop(mirrors);
+        assert!(paths.iter().all(|path| !path.exists()));
+    }
+
+    #[tokio::test]
+    async fn github_owners_share_one_token_file() {
+        let mirrors = enabled("mirrors:\n  - github: {orgs: [a, b], token: gh}\n").await;
+        let [
+            MirrorInvocation::GitHub {
+                token: SecretFile::Path(first),
+                ..
+            },
+            MirrorInvocation::GitHub {
+                token: SecretFile::Path(second),
+                ..
+            },
+        ] = mirrors.invocations.as_slice()
+        else {
+            panic!("expected two GitHub invocations");
+        };
+        assert_eq!(first, second);
+        assert_eq!(mirrors._credentials.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn credential_errors_name_the_host() {
+        let missing = "file:///nonexistent/zoekt-simple/token";
+        let result = resolve(
+            &format!("mirrors:\n  - github: {{org: a, token: \"{missing}\"}}\n"),
+            Path::new("/data"),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ConvertError::GitHubCredential(_))),
+            "{result:?}"
+        );
+        for (yaml, url) in [
+            (format!("gitlab: {{url: u1, token: \"{missing}\"}}"), "u1"),
+            (format!("gitea: {{url: u2, token: \"{missing}\"}}"), "u2"),
+            (
+                format!("gerrit: {{url: u3, credentials: \"{missing}\"}}"),
+                "u3",
+            ),
+            (
+                format!("bitbucket_server: {{url: u4, credentials: \"{missing}\"}}"),
+                "u4",
+            ),
+        ] {
+            let result = resolve(&format!("mirrors:\n  - {yaml}\n"), Path::new("/data")).await;
+            let got = match result {
+                Err(ConvertError::GitLabCredential { url, .. })
+                | Err(ConvertError::GiteaCredential { url, .. })
+                | Err(ConvertError::GerritCredential { url, .. })
+                | Err(ConvertError::BitbucketServerCredential { url, .. }) => url,
+                other => panic!("unexpected {other:?}"),
+            };
+            assert_eq!(got, url);
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_picks_the_first_matching_invocation() {
+        let mirrors = enabled("mirrors:\n  - github: {orgs: [a, b]}\n  - gitlab: {url: x}\n").await;
+        let ScopedMirror::Matched(scoped) = mirrors.scoped("b", "repo") else {
+            panic!("expected a match");
+        };
+        let MirrorInvocation::GitHub { owner, mirror, .. } = *scoped else {
+            panic!("expected GitHub");
+        };
+        assert_eq!(owner, GitHubOwner::Org("b".to_owned()));
+        assert_eq!(mirror.name, "^repo$");
+        assert!(matches!(
+            mirrors.scoped("nobody", "repo"),
+            ScopedMirror::Unmatched
+        ));
+    }
+
+    #[tokio::test]
+    async fn cleanup_removes_only_unconfigured_bare_git_mirrors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo_dir = dir.path();
+        let Ok(Mirroring::Enabled(mirrors)) = resolve(
+            "mirrors:\n  - git: {urls: [\"https://example.com/keep.git\"]}\n",
+            repo_dir,
+        )
+        .await
+        else {
+            panic!("expected mirrors");
+        };
+        let keep = GitMirrorName::from(&GitRepo::Url("https://example.com/keep.git".to_owned()))
+            .dir_name();
+        let git_dir = repo_dir.join("git");
+        for name in [
+            format!("{keep}.git"),
+            "stale.git".to_owned(),
+            "notbare".to_owned(),
+        ] {
+            std::fs::create_dir_all(git_dir.join(&name).join("objects")).expect("mkdir");
+        }
+        std::fs::write(git_dir.join("file.git"), "not a dir").expect("write");
+        mirrors.cleanup_stale_git_repos();
+        let mut left: Vec<String> = std::fs::read_dir(&git_dir)
+            .expect("read_dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        left.sort();
+        let mut want = vec![
+            format!("{keep}.git"),
+            "file.git".to_owned(),
+            "notbare".to_owned(),
+        ];
+        want.sort();
+        assert_eq!(left, want);
+    }
+
+    #[tokio::test]
+    async fn cleanup_tolerates_a_missing_git_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let Ok(Mirroring::Enabled(mirrors)) =
+            resolve("mirrors:\n  - gitlab: {url: x}\n", dir.path()).await
+        else {
+            panic!("expected mirrors");
+        };
+        mirrors.cleanup_stale_git_repos();
+        assert!(!dir.path().join("git").exists());
+    }
+}

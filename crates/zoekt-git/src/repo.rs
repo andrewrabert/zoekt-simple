@@ -655,3 +655,812 @@ impl RawEntry {
         true
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    pub(crate) use gix::objs::tree::EntryKind as Mode;
+
+    use super::*;
+
+    /// A bare repository built in-process with gix.
+    pub(crate) struct Fixture {
+        git: gix::Repository,
+    }
+
+    impl Fixture {
+        pub(crate) fn init(dir: &Path) -> Fixture {
+            Fixture {
+                git: gix::init_bare(dir).expect("init bare repository"),
+            }
+        }
+
+        pub(crate) fn repo(&self) -> GitRepo {
+            GitRepo::open(self.git.git_dir()).expect("open repository")
+        }
+
+        pub(crate) fn blob(&self, content: &[u8]) -> ObjectId {
+            self.git.write_blob(content).expect("write blob").detach()
+        }
+
+        pub(crate) fn tree(&self, entries: &[(Mode, &str, ObjectId)]) -> ObjectId {
+            let tree = gix::objs::Tree {
+                entries: entries
+                    .iter()
+                    .map(|(mode, name, oid)| gix::objs::tree::Entry {
+                        mode: (*mode).into(),
+                        filename: (*name).into(),
+                        oid: *oid,
+                    })
+                    .collect(),
+            };
+            self.git.write_object(&tree).expect("write tree").detach()
+        }
+
+        pub(crate) fn raw_tree(&self, data: &[u8]) -> ObjectId {
+            use gix::objs::Write as _;
+            self.git
+                .objects
+                .write_buf(gix::objs::Kind::Tree, data)
+                .expect("write raw tree")
+        }
+
+        pub(crate) fn commit(&self, tree: ObjectId, seconds: i64, offset: i32) -> ObjectId {
+            let signature = gix::actor::Signature {
+                name: "Tester".into(),
+                email: "tester@example.com".into(),
+                time: gix::date::Time { seconds, offset },
+            };
+            let commit = gix::objs::Commit {
+                tree,
+                parents: Default::default(),
+                author: signature.clone(),
+                committer: signature,
+                encoding: None,
+                message: "message\n".into(),
+                extra_headers: Vec::new(),
+            };
+            self.git
+                .write_object(&commit)
+                .expect("write commit")
+                .detach()
+        }
+
+        fn tag(&self, target: ObjectId, target_kind: gix::objs::Kind) -> ObjectId {
+            let tag = gix::objs::Tag {
+                target,
+                target_kind,
+                name: "annotated".into(),
+                tagger: None,
+                message: "tag\n".into(),
+                signature: None,
+            };
+            self.git.write_object(&tag).expect("write tag").detach()
+        }
+
+        pub(crate) fn set_ref(&self, name: &str, id: ObjectId) {
+            let path = self.git.git_dir().join(name);
+            std::fs::create_dir_all(path.parent().expect("refs have a parent"))
+                .expect("create ref dir");
+            std::fs::write(path, format!("{id}\n")).expect("write ref");
+        }
+    }
+
+    fn raw_entry(mode: &str, name: &[u8], id: ObjectId) -> Vec<u8> {
+        let mut bytes = mode.as_bytes().to_vec();
+        bytes.push(b' ');
+        bytes.extend_from_slice(name);
+        bytes.push(0);
+        bytes.extend_from_slice(id.as_slice());
+        bytes
+    }
+
+    fn entry(name: &[u8]) -> RawEntry {
+        RawEntry {
+            kind: EntryKind::File,
+            name: BString::from(name),
+            id: ObjectId::null(gix::hash::Kind::Sha1),
+        }
+    }
+
+    fn rejection(name: &str) -> Option<&'static str> {
+        match GitRepo::check_ref_format(name) {
+            Ok(()) => None,
+            Err(ResolveError::InvalidRevision(reason)) => Some(reason),
+            Err(other) => panic!("unexpected error {other:?}"),
+        }
+    }
+
+    fn branch(name: &str) -> BranchName {
+        BranchName(name.to_owned())
+    }
+
+    fn walked_paths(repo: &GitRepo, root: ObjectId) -> Vec<(String, EntryKind)> {
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        repo.walk(&tree)
+            .expect("walk tree")
+            .into_iter()
+            .map(|entry| (entry.path.to_string(), entry.kind))
+            .collect()
+    }
+
+    pub(crate) fn root_tree(root: ObjectId) -> ResolvedCommit {
+        ResolvedCommit {
+            id: root,
+            tree: root,
+            committed: Timestamp::default(),
+        }
+    }
+
+    const ID: [u8; 20] = [0xab; 20];
+
+    #[test]
+    fn decodes_tree_entries_and_canonicalizes_modes() {
+        let id = ObjectId::from_bytes_or_panic(&ID);
+        let data: Vec<u8> = [
+            raw_entry("100644", b"a", id),
+            raw_entry("100755", b"b", id),
+            raw_entry("120000", b"c", id),
+            raw_entry("40000", b"d", id),
+            raw_entry("160000", b"e", id),
+            raw_entry("644", b"f", id),
+        ]
+        .concat();
+        let tree = RawTree::parse(&data, 20).expect("the tree decodes");
+        assert_eq!(
+            tree.0
+                .iter()
+                .map(|entry| (entry.name.to_string(), entry.kind, entry.id))
+                .collect::<Vec<_>>(),
+            vec![
+                ("a".to_owned(), EntryKind::File, id),
+                ("b".to_owned(), EntryKind::File, id),
+                ("c".to_owned(), EntryKind::File, id),
+                ("d".to_owned(), EntryKind::Other, id),
+                ("e".to_owned(), EntryKind::Submodule, id),
+                ("f".to_owned(), EntryKind::Submodule, id),
+            ]
+        );
+    }
+
+    #[test]
+    fn empty_tree_data_decodes_to_no_entries() {
+        assert!(RawTree::parse(b"", 20).expect("decodes").0.is_empty());
+    }
+
+    #[test]
+    fn tree_entry_without_space_is_missing_its_mode_terminator() {
+        assert_eq!(
+            RawTree::parse(b"100644", 20).map(|_| ()),
+            Err(MalformedTree::MissingModeTerminator)
+        );
+    }
+
+    #[test]
+    fn non_octal_or_empty_mode_is_malformed() {
+        for data in [
+            &b"100648 a\0"[..],
+            b" a\0",
+            b"10x644 a\0",
+            b"77777777777777 a\0",
+        ] {
+            assert_eq!(
+                RawTree::parse(data, 20).map(|_| ()),
+                Err(MalformedTree::MalformedMode),
+                "{data:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tree_entry_without_nul_is_missing_its_filename_terminator() {
+        assert_eq!(
+            RawTree::parse(b"100644 name", 20).map(|_| ()),
+            Err(MalformedTree::MissingFilenameTerminator)
+        );
+    }
+
+    #[test]
+    fn tree_entry_with_empty_name_is_malformed() {
+        assert_eq!(
+            RawTree::parse(
+                &raw_entry("100644", b"", ObjectId::from_bytes_or_panic(&ID)),
+                20
+            )
+            .map(|_| ()),
+            Err(MalformedTree::EmptyFilename)
+        );
+    }
+
+    #[test]
+    fn tree_entry_with_short_id_is_truncated() {
+        let mut data = b"100644 a\0".to_vec();
+        data.extend_from_slice(&ID[..19]);
+        assert_eq!(
+            RawTree::parse(&data, 20).map(|_| ()),
+            Err(MalformedTree::TruncatedObjectId)
+        );
+    }
+
+    #[test]
+    fn ordinary_names_are_valid() {
+        for name in [
+            &b"a"[..],
+            b".gitignore",
+            b".github",
+            b"git~10",
+            b"a/b",
+            b"\xff",
+        ] {
+            assert!(entry(name).has_valid_name(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn control_characters_make_a_name_invalid() {
+        for name in [&b"a\x01"[..], b"\x7f", b"a\tb"] {
+            assert!(!entry(name).has_valid_name(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn dot_and_dot_dot_components_are_invalid() {
+        for name in [&b"."[..], b"..", b"a/..", b"./a"] {
+            assert!(!entry(name).has_valid_name(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn names_without_components_are_invalid() {
+        for name in [&b"/"[..], b"\\", b"//"] {
+            assert!(!entry(name).has_valid_name(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn dot_git_spellings_are_invalid() {
+        for name in [
+            &b".git"[..],
+            b".GIT",
+            b"GIT~1",
+            b"a/.git",
+            b"a\\.Git",
+            ".g\u{200c}it".as_bytes(),
+            "\u{feff}.git".as_bytes(),
+            b".git.",
+            b".git ",
+            b".git::$INDEX_ALLOCATION",
+            b"git~1. .",
+        ] {
+            assert!(!entry(name).has_valid_name(), "{:?}", BString::from(name));
+        }
+    }
+
+    #[test]
+    fn plain_branch_names_pass_ref_format() {
+        for name in ["main", "feature/x", "v1.0", "a.b/c-d_e"] {
+            assert_eq!(rejection(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn revision_operators_are_rejected() {
+        for name in ["a@b", "a:b", "a~1", "a^"] {
+            assert_eq!(
+                rejection(name),
+                Some("reference must be defined once at the beginning"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn forbidden_characters_are_rejected() {
+        for name in ["a\\b", "a?", "a*", "a[b"] {
+            assert_eq!(
+                rejection(name),
+                Some("must not contain a forbidden character"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn whitespace_and_control_characters_are_rejected() {
+        assert_eq!(rejection("a b"), Some("must not contain a space"));
+        assert_eq!(rejection("a\tb"), Some("must not contain a space"));
+        assert_eq!(rejection("a\u{3000}b"), Some("must not contain a space"));
+        assert_eq!(
+            rejection("a\u{1}b"),
+            Some("must not contain a control character")
+        );
+    }
+
+    #[test]
+    fn misplaced_dots_and_slashes_are_rejected() {
+        assert_eq!(rejection(".a"), Some("must not start with \".\" or \"/\""));
+        assert_eq!(rejection("/a"), Some("must not start with \".\" or \"/\""));
+        assert_eq!(rejection("a/.b"), Some("must not contain \"/.\""));
+        assert_eq!(rejection("a..b"), Some("must not contain \"..\""));
+        assert_eq!(
+            rejection("a//b"),
+            Some("must not contain consecutive \"/\"")
+        );
+        assert_eq!(rejection("a/"), Some("must not end with \"/\""));
+        assert_eq!(rejection("a."), Some("must not end with \".\""));
+    }
+
+    #[test]
+    fn lock_suffix_is_rejected_at_the_end_of_any_component() {
+        assert_eq!(rejection("a.lock"), Some("cannot end with \".lock\""));
+        assert_eq!(rejection("a.lock/b"), Some("cannot end with \".lock\""));
+        assert_eq!(rejection("a.locked"), None);
+    }
+
+    #[test]
+    fn opening_a_missing_directory_fails_as_not_existing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(matches!(
+            GitRepo::open(&dir.path().join("absent")),
+            Err(OpenError::NotExists)
+        ));
+    }
+
+    #[test]
+    fn opening_a_plain_directory_fails() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(matches!(GitRepo::open(dir.path()), Err(OpenError::Gix(_))));
+    }
+
+    #[test]
+    fn git_dir_of_a_bare_repository_is_the_repository() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        assert_eq!(
+            fixture.repo().git_dir().canonicalize().expect("canonical"),
+            temp.path().canonicalize().expect("canonical")
+        );
+    }
+
+    #[test]
+    fn resolves_a_branch_to_its_commit_tree_and_time() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let tree = fixture.tree(&[(Mode::Blob, "a", fixture.blob(b"a"))]);
+        let commit = fixture.commit(tree, 1_700_000_000, 3600);
+        fixture.set_ref("refs/heads/main", commit);
+        let resolved = fixture.repo().resolve(&branch("main")).expect("resolves");
+        let offset = chrono::FixedOffset::east_opt(3600).expect("valid offset");
+        assert_eq!(
+            resolved,
+            ResolvedCommit {
+                id: commit,
+                tree,
+                committed: Timestamp::from(
+                    chrono::DateTime::from_timestamp(1_700_000_000, 0)
+                        .expect("valid time")
+                        .with_timezone(&offset)
+                ),
+            }
+        );
+    }
+
+    #[test]
+    fn resolves_full_and_partial_reference_names() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let commit = fixture.commit(fixture.tree(&[]), 1, 0);
+        fixture.set_ref("refs/heads/main", commit);
+        let repo = fixture.repo();
+        for name in ["refs/heads/main", "heads/main"] {
+            assert_eq!(
+                repo.resolve(&branch(name)).expect("resolves").id,
+                commit,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn tag_wins_over_branch_of_the_same_name() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let tagged = fixture.commit(fixture.tree(&[]), 1, 0);
+        let branched = fixture.commit(fixture.tree(&[]), 2, 0);
+        fixture.set_ref("refs/tags/x", tagged);
+        fixture.set_ref("refs/heads/x", branched);
+        assert_eq!(
+            fixture.repo().resolve(&branch("x")).expect("resolves").id,
+            tagged
+        );
+    }
+
+    #[test]
+    fn resolves_a_remote_name_through_its_head() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let commit = fixture.commit(fixture.tree(&[]), 1, 0);
+        fixture.set_ref("refs/remotes/origin/HEAD", commit);
+        assert_eq!(
+            fixture
+                .repo()
+                .resolve(&branch("origin"))
+                .expect("resolves")
+                .id,
+            commit
+        );
+    }
+
+    #[test]
+    fn at_sign_alone_resolves_head() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let commit = fixture.commit(fixture.tree(&[]), 1, 0);
+        fixture.set_ref("refs/heads/trunk", commit);
+        std::fs::write(temp.path().join("HEAD"), "ref: refs/heads/trunk\n").expect("write HEAD");
+        assert_eq!(
+            fixture.repo().resolve(&branch("@")).expect("resolves").id,
+            commit
+        );
+    }
+
+    #[test]
+    fn resolves_full_and_abbreviated_commit_ids() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let commit = fixture.commit(fixture.tree(&[]), 1, 0);
+        let repo = fixture.repo();
+        let hex = commit.to_string();
+        for text in [hex.as_str(), &hex[..8], &hex[..7]] {
+            assert_eq!(
+                repo.resolve(&branch(text)).expect("resolves").id,
+                commit,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn name_is_cut_at_a_nul() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let commit = fixture.commit(fixture.tree(&[]), 1, 0);
+        fixture.set_ref("refs/heads/main", commit);
+        assert_eq!(
+            fixture
+                .repo()
+                .resolve(&branch("main\0junk"))
+                .expect("resolves")
+                .id,
+            commit
+        );
+    }
+
+    #[test]
+    fn annotated_tag_resolves_to_its_commit() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let commit = fixture.commit(fixture.tree(&[]), 1, 0);
+        fixture.set_ref("refs/tags/v1", fixture.tag(commit, gix::objs::Kind::Commit));
+        assert_eq!(
+            fixture.repo().resolve(&branch("v1")).expect("resolves").id,
+            commit
+        );
+    }
+
+    #[test]
+    fn annotated_tag_of_a_tree_is_unsupported() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let tree = fixture.tree(&[]);
+        fixture.set_ref("refs/tags/v1", fixture.tag(tree, gix::objs::Kind::Tree));
+        let repo = fixture.repo();
+        assert!(matches!(
+            repo.resolve_revision("v1"),
+            Err(ResolveError::Object(ObjectError::Unsupported))
+        ));
+        // The retry under refs/heads/ finds nothing and has the last word.
+        assert!(matches!(
+            repo.resolve(&branch("v1")),
+            Err(ResolveError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn reference_to_a_blob_is_not_found() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        fixture.set_ref("refs/heads/blob", fixture.blob(b"x"));
+        assert!(matches!(
+            fixture.repo().resolve(&branch("blob")),
+            Err(ResolveError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn unknown_and_empty_names_are_not_found() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let repo = fixture.repo();
+        for name in ["missing", "", "0000000000000000000000000000000000000000"] {
+            assert!(
+                matches!(repo.resolve(&branch(name)), Err(ResolveError::NotFound)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_branch_name_is_an_invalid_revision() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        assert!(matches!(
+            fixture.repo().resolve(&branch("a@b")),
+            Err(ResolveError::InvalidRevision(
+                "reference must be defined once at the beginning"
+            ))
+        ));
+    }
+
+    #[test]
+    fn commit_lookup_of_another_object_kind_is_not_found() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let blob = fixture.blob(b"x");
+        assert!(matches!(
+            fixture.repo().commit(blob),
+            Err(ObjectError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn tree_that_go_git_cannot_decode_is_malformed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let broken = fixture.raw_tree(&raw_entry(
+            "100644",
+            b"",
+            ObjectId::from_bytes_or_panic(&ID),
+        ));
+        let repo = fixture.repo();
+        assert!(matches!(
+            repo.tree(&root_tree(broken)),
+            Err(ObjectError::Malformed(MalformedTree::EmptyFilename))
+        ));
+    }
+
+    #[test]
+    fn tree_lookup_of_a_missing_or_non_tree_object_is_not_found() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let blob = fixture.blob(b"x");
+        let repo = fixture.repo();
+        assert!(matches!(
+            repo.tree(&root_tree(blob)),
+            Err(ObjectError::NotFound)
+        ));
+        let missing = ObjectId::from_bytes_or_panic(&ID);
+        assert!(matches!(
+            repo.tree(&root_tree(missing)),
+            Err(ObjectError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn walks_depth_first_with_each_directory_before_its_contents() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let blob = fixture.blob(b"x");
+        let inner = fixture.tree(&[(Mode::Blob, "c.txt", blob)]);
+        let dir = fixture.tree(&[(Mode::Blob, "b.txt", blob), (Mode::Tree, "inner", inner)]);
+        let root = fixture.tree(&[
+            (Mode::Blob, "a.txt", blob),
+            (Mode::Tree, "dir", dir),
+            (Mode::Link, "link", blob),
+            (Mode::BlobExecutable, "run.sh", blob),
+            (Mode::Commit, "sub", ObjectId::from_bytes_or_panic(&ID)),
+        ]);
+        assert_eq!(
+            walked_paths(&fixture.repo(), root),
+            vec![
+                ("a.txt".to_owned(), EntryKind::File),
+                ("dir".to_owned(), EntryKind::Other),
+                ("dir/b.txt".to_owned(), EntryKind::File),
+                ("dir/inner".to_owned(), EntryKind::Other),
+                ("dir/inner/c.txt".to_owned(), EntryKind::File),
+                ("link".to_owned(), EntryKind::File),
+                ("run.sh".to_owned(), EntryKind::File),
+                ("sub".to_owned(), EntryKind::Submodule),
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_subtree_is_reported_unreadable_and_skipped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let blob = fixture.blob(b"x");
+        let root = fixture.tree(&[
+            (Mode::Tree, "gone", ObjectId::from_bytes_or_panic(&ID)),
+            (Mode::Blob, "z.txt", blob),
+        ]);
+        assert_eq!(
+            walked_paths(&fixture.repo(), root),
+            vec![
+                ("gone".to_owned(), EntryKind::UnreadableTree),
+                ("z.txt".to_owned(), EntryKind::File),
+            ]
+        );
+    }
+
+    #[test]
+    fn undecodable_subtree_is_reported_unreadable() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let broken = fixture.raw_tree(b"100644 no-nul");
+        let root = fixture.tree(&[(Mode::Tree, "broken", broken)]);
+        assert_eq!(
+            walked_paths(&fixture.repo(), root),
+            vec![("broken".to_owned(), EntryKind::UnreadableTree)]
+        );
+    }
+
+    #[test]
+    fn entries_with_invalid_names_come_with_an_empty_path() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let blob = fixture.blob(b"x");
+        let data = [
+            raw_entry("100644", b".git", blob),
+            raw_entry("100644", b"ok", blob),
+        ]
+        .concat();
+        let root = fixture.raw_tree(&data);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        assert_eq!(
+            repo.walk(&tree).expect("walk tree"),
+            vec![
+                TreeEntry {
+                    path: TreePath::default(),
+                    kind: EntryKind::File,
+                    id: blob,
+                },
+                TreeEntry {
+                    path: TreePath::from(BString::from("ok")),
+                    kind: EntryKind::File,
+                    id: blob,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn walk_accepts_the_maximum_tree_depth() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let mut root = fixture.tree(&[]);
+        for _ in 0..MAX_TREE_DEPTH {
+            root = fixture.tree(&[(Mode::Tree, "d", root)]);
+        }
+        assert_eq!(walked_paths(&fixture.repo(), root).len(), MAX_TREE_DEPTH);
+    }
+
+    #[test]
+    fn walk_fails_beyond_the_maximum_tree_depth() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let mut root = fixture.tree(&[]);
+        for _ in 0..=MAX_TREE_DEPTH {
+            root = fixture.tree(&[(Mode::Tree, "d", root)]);
+        }
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        assert_eq!(repo.walk(&tree), Err(WalkError::MaxDepth));
+    }
+
+    #[test]
+    fn ignore_file_in_the_tree_provides_ignore_rules() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let ignore = fixture.tree(&[(Mode::Blob, "ignore", fixture.blob(b"vendor/\n"))]);
+        let root = fixture.tree(&[(Mode::Tree, ".sourcegraph", ignore)]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        let matcher = repo.ignore_matcher(&tree).expect("rules load");
+        assert_eq!(
+            matcher.matches(&TreePath::from(BString::from("vendor/a.go"))),
+            crate::ignore::IgnoreVerdict::Ignored
+        );
+    }
+
+    #[test]
+    fn tree_without_ignore_file_ignores_nothing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let root = fixture.tree(&[(Mode::Blob, ".sourcegraph", fixture.blob(b"vendor/\n"))]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        let matcher = repo.ignore_matcher(&tree).expect("rules load");
+        assert_eq!(
+            matcher.matches(&TreePath::from(BString::from("vendor/a.go"))),
+            crate::ignore::IgnoreVerdict::Kept
+        );
+    }
+
+    #[test]
+    fn invalid_ignore_file_fails_to_load() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let ignore = fixture.tree(&[(Mode::Blob, "ignore", fixture.blob(b"[\n"))]);
+        let root = fixture.tree(&[(Mode::Tree, ".sourcegraph", ignore)]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        assert!(matches!(
+            repo.ignore_matcher(&tree),
+            Err(IgnoreLoadError::Parse(IgnoreParseError::Glob(_)))
+        ));
+    }
+
+    #[test]
+    fn gitmodules_file_is_read_from_the_tree() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let modules = fixture.blob(b"[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n");
+        let root = fixture.tree(&[(Mode::Blob, ".gitmodules", modules)]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        let Ok(GitModulesFile::Present(modules)) = repo.git_modules(&tree) else {
+            panic!(".gitmodules is present");
+        };
+        assert!(matches!(
+            modules.url(&TreePath::from(BString::from("lib"))),
+            crate::submodule::SubmoduleEntry::Declared(_)
+        ));
+    }
+
+    #[test]
+    fn tree_without_gitmodules_has_none() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let root = fixture.tree(&[]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        assert!(matches!(
+            repo.git_modules(&tree),
+            Ok(GitModulesFile::Absent)
+        ));
+    }
+
+    #[test]
+    fn malformed_gitmodules_fails() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let root = fixture.tree(&[(
+            Mode::Blob,
+            ".gitmodules",
+            fixture.blob(b"[submodule \"x\"\n"),
+        )]);
+        let repo = fixture.repo();
+        let tree = repo.tree(&root_tree(root)).expect("read tree");
+        assert!(repo.git_modules(&tree).is_err());
+    }
+
+    #[test]
+    fn blob_size_and_content_are_read_without_other_kinds() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(temp.path());
+        let blob = fixture.blob(b"hello");
+        let tree = fixture.tree(&[]);
+        let missing = ObjectId::from_bytes_or_panic(&ID);
+        let repo = fixture.repo();
+        assert_eq!(repo.blob_size(blob).expect("lookup"), BlobSize::Known(5));
+        assert_eq!(
+            repo.blob(blob).expect("lookup"),
+            BlobContent::Found(b"hello".to_vec())
+        );
+        for id in [tree, missing] {
+            assert_eq!(repo.blob_size(id).expect("lookup"), BlobSize::NotFound);
+            assert_eq!(repo.blob(id).expect("lookup"), BlobContent::NotFound);
+        }
+    }
+}

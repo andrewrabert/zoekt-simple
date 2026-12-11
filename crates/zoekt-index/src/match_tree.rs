@@ -486,3 +486,529 @@ impl NodeId {
         NodeId(self.0 + 1)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zoekt_query::Q;
+
+    use crate::document::{Document, DocumentContent, Indexability, ShardDocument};
+    use crate::file_match::FileName;
+    use crate::go_vec::GoVec;
+    use crate::match_tree::build::MatchTreeBuilder;
+    use crate::metadata::ShardId;
+    use crate::repository::{
+        BranchName, CommitId, RepoName, Repository, RepositoryBranch, SubRepoPath,
+    };
+    use crate::shard::data::Shard;
+    use crate::shard::file::IndexFile;
+    use crate::shard::shard_builder::ShardBuilder;
+    use crate::time::Timestamp;
+
+    /// A document named name holding content, on the given branches of
+    /// repository "repo"; symbols are not extracted.
+    pub(super) fn document(name: &str, content: &str, branches: &[&str]) -> ShardDocument {
+        ShardDocument::classify(
+            Document {
+                name: FileName::from(name.as_bytes().to_vec()),
+                sub_repo_path: SubRepoPath::default(),
+                branches: branches
+                    .iter()
+                    .map(|branch| BranchName((*branch).to_owned()))
+                    .collect(),
+                content: DocumentContent::Bytes(content.as_bytes().to_vec()),
+            },
+            Indexability::Indexable,
+        )
+    }
+
+    /// A loaded shard of repository "repo" (id 7, branches "main" then
+    /// "dev") holding the documents in order.
+    pub(super) fn shard(documents: Vec<ShardDocument>) -> (tempfile::TempDir, Shard) {
+        let repository = Repository {
+            id: zoekt_query::RepoId::from(7),
+            name: RepoName("repo".to_owned()),
+            branches: GoVec(vec![
+                RepositoryBranch {
+                    name: BranchName("main".to_owned()),
+                    version: CommitId("abc123".to_owned()),
+                },
+                RepositoryBranch {
+                    name: BranchName("dev".to_owned()),
+                    version: CommitId("def456".to_owned()),
+                },
+            ]),
+            ..Repository::default()
+        };
+        let mut builder = ShardBuilder::new(
+            repository,
+            Timestamp::default(),
+            ShardId("shard".to_owned()),
+        )
+        .unwrap();
+        for document in documents {
+            builder.add(document).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("repo_v16.00000.zoekt");
+        builder
+            .write(std::fs::File::create(&path).unwrap())
+            .unwrap();
+        let shard = Shard::load(IndexFile::open(&path).unwrap()).unwrap();
+        (dir, shard)
+    }
+
+    /// The documents the query's pruned tree matches, evaluated as
+    /// Shard::search does: every cost in turn, stopping at NotFound.
+    pub(super) fn matching_docs(shard: &Shard, query: &str) -> Vec<u32> {
+        let q: Q = query.parse().unwrap();
+        let tree = MatchTreeBuilder::new(shard).build(&q).unwrap();
+        let Pruned::Tree(mut tree) = tree.prune() else {
+            return Vec::new();
+        };
+        let mut content = ContentProvider::new(shard);
+        let mut docs = Vec::new();
+        let mut last: Option<u32> = None;
+        while let NextDoc::At(next) = tree.next_doc() {
+            let doc = match last {
+                Some(last) if next.0 <= last => last + 1,
+                _ => next.0,
+            };
+            if doc >= shard.num_docs() {
+                break;
+            }
+            last = Some(doc);
+            tree.prepare(DocId(doc));
+            content.set_document(DocId(doc));
+            let mut known = Known::default();
+            let mut state = MatchState::NeedsHigherCost;
+            for cost in [Cost::Const, Cost::Memory, Cost::Content, Cost::Regexp] {
+                state = tree.eval(&mut content, cost, &mut known);
+                if state == MatchState::NotFound {
+                    break;
+                }
+            }
+            if state == MatchState::Found {
+                docs.push(doc);
+            }
+        }
+        docs
+    }
+
+    fn greetings() -> (tempfile::TempDir, Shard) {
+        shard(vec![
+            document("a.txt", "hello world\n", &["main"]),
+            document("b.txt", "goodbye moon\n", &["main", "dev"]),
+            document("c.txt", "say hello\nto the world\n", &["dev"]),
+        ])
+    }
+
+    #[test]
+    fn substring_matches_documents_containing_it() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "hello"), vec![0, 2]);
+    }
+
+    #[test]
+    fn conjunction_requires_every_term() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "hello world"), vec![0, 2]);
+        assert_eq!(matching_docs(&shard, "hello moon"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn disjunction_matches_any_term() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "moon or say"), vec![1, 2]);
+    }
+
+    #[test]
+    fn negation_matches_documents_without_the_term() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "-hello"), vec![1]);
+        assert_eq!(matching_docs(&shard, "world -say"), vec![0]);
+    }
+
+    #[test]
+    fn negation_of_an_absent_ngram_matches_every_document() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "-zzzz"), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn file_name_substring_matches_names_not_content() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "file:b.txt"), vec![1]);
+        assert_eq!(matching_docs(&shard, "file:hello"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn file_name_result_type_matches_like_its_child() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "type:file hello"), vec![0, 2]);
+    }
+
+    #[test]
+    fn regexp_matches_only_at_regexp_cost() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "hel+o"), vec![0, 2]);
+        assert_eq!(matching_docs(&shard, "wor.d$"), vec![0, 2]);
+        assert_eq!(matching_docs(&shard, "^say"), vec![2]);
+    }
+
+    #[test]
+    fn single_line_regexp_rejects_terms_on_different_lines() {
+        let (_dir, shard) = greetings();
+        assert_eq!(matching_docs(&shard, "hello.*world"), vec![0]);
+    }
+
+    #[test]
+    fn pruning_removes_a_conjunction_with_an_absent_ngram() {
+        let (_dir, shard) = greetings();
+        let q: Q = "hello zzzz".parse().unwrap();
+        let tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        assert!(matches!(tree.prune(), Pruned::NoMatch));
+    }
+
+    #[test]
+    fn pruning_collapses_a_disjunction_to_its_one_possible_child() {
+        let (_dir, shard) = greetings();
+        let q: Q = "hello or zzzz".parse().unwrap();
+        let tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let Pruned::Tree(tree) = tree.prune() else {
+            panic!("hello is possible");
+        };
+        let Node::Substr(substr) = &tree.node else {
+            panic!("expected the hello substring, got {:?}", tree.node);
+        };
+        assert_eq!(substr.corpus(), MatchSite::Content);
+    }
+
+    #[test]
+    fn pruning_removes_a_disjunction_of_absent_ngrams() {
+        let (_dir, shard) = greetings();
+        let q: Q = "zzzz or qqqq".parse().unwrap();
+        let tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        assert!(matches!(tree.prune(), Pruned::NoMatch));
+    }
+
+    #[test]
+    fn pruning_turns_negated_absent_ngram_into_match_all() {
+        let (_dir, shard) = greetings();
+        let q: Q = "-zzzz".parse().unwrap();
+        let tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let Pruned::Tree(tree) = tree.prune() else {
+            panic!("not of nothing is everything");
+        };
+        assert!(matches!(tree.node, Node::BruteForce(DocCursor::Start)));
+    }
+
+    #[test]
+    fn pruning_keeps_a_file_name_wrapper_around_a_possible_child() {
+        let (_dir, shard) = greetings();
+        let possible: Q = "type:file hello".parse().unwrap();
+        let tree = MatchTreeBuilder::new(&shard).build(&possible).unwrap();
+        let Pruned::Tree(tree) = tree.prune() else {
+            panic!("hello is possible");
+        };
+        assert!(matches!(tree.node, Node::FileName(_)));
+
+        let impossible: Q = "type:file zzzz".parse().unwrap();
+        let tree = MatchTreeBuilder::new(&shard).build(&impossible).unwrap();
+        assert!(matches!(tree.prune(), Pruned::NoMatch));
+    }
+
+    #[test]
+    fn content_substring_needs_content_cost() {
+        let (_dir, shard) = greetings();
+        let q: Q = "hello".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Const, &mut known),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(
+            tree.eval(&mut content, Cost::Memory, &mut known),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(known.get(tree.id), Verdict::Pending);
+        assert_eq!(
+            tree.eval(&mut content, Cost::Content, &mut known),
+            MatchState::Found
+        );
+        assert_eq!(known.get(tree.id), Verdict::Decided(Decision::Found));
+    }
+
+    #[test]
+    fn file_name_substring_is_decided_at_memory_cost() {
+        let (_dir, shard) = greetings();
+        let q: Q = "file:txt".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(1));
+        content.set_document(DocId(1));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Const, &mut known),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(
+            tree.eval(&mut content, Cost::Memory, &mut known),
+            MatchState::Found
+        );
+        assert_eq!(content.into_stats().files_loaded, 0);
+    }
+
+    #[test]
+    fn decided_node_answers_from_known_without_evaluating() {
+        let (_dir, shard) = greetings();
+        let q: Q = "hello".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        let mut known = Known::default();
+        known.record(tree.id, MatchState::NotFound);
+        assert_eq!(
+            tree.eval(&mut content, Cost::Regexp, &mut known),
+            MatchState::NotFound
+        );
+        assert_eq!(content.into_stats().files_loaded, 0);
+    }
+
+    #[test]
+    fn negation_of_unverified_candidates_waits_for_content_cost() {
+        let (_dir, shard) = greetings();
+        let q: Q = "-hello".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Const, &mut known),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(
+            tree.eval(&mut content, Cost::Content, &mut known),
+            MatchState::NotFound
+        );
+    }
+
+    #[test]
+    fn negation_of_a_document_without_candidates_is_found_at_const_cost() {
+        let (_dir, shard) = greetings();
+        let q: Q = "-hello".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(1));
+        content.set_document(DocId(1));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Const, &mut known),
+            MatchState::Found
+        );
+    }
+
+    #[test]
+    fn conjunction_is_decided_by_its_first_child_not_found() {
+        let (_dir, shard) = greetings();
+        // The branch atom decides at const cost; the content substring
+        // never has to load content.
+        let q: Q = "branch:dev hello".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Const, &mut known),
+            MatchState::NotFound
+        );
+        assert_eq!(content.into_stats().files_loaded, 0);
+    }
+
+    #[test]
+    fn single_line_prefilter_rejects_at_content_cost_before_the_regexp_runs() {
+        let (_dir, shard) = greetings();
+        let q: Q = "hello.*world".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Content, &mut known),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(
+            tree.eval(&mut content, Cost::Regexp, &mut known),
+            MatchState::Found
+        );
+
+        // "say hello\nto the world\n" has both terms, on different lines.
+        tree.prepare(DocId(2));
+        content.set_document(DocId(2));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Content, &mut known),
+            MatchState::NotFound
+        );
+        assert_eq!(content.into_stats().regexps_considered, 1);
+    }
+
+    #[test]
+    fn candidates_are_the_verified_substring_matches() {
+        let (_dir, shard) = greetings();
+        let q: Q = "world".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(2));
+        content.set_document(DocId(2));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Content, &mut known),
+            MatchState::Found
+        );
+        let candidates = tree.candidates(&known);
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|c| (c.corpus, c.byte_offset, c.len))
+                .collect::<Vec<_>>(),
+            vec![(
+                MatchSite::Content,
+                ByteOffset(17),
+                crate::position::ByteLen(5)
+            )]
+        );
+    }
+
+    #[test]
+    fn atoms_count_only_found_children() {
+        let (_dir, shard) = greetings();
+        let q: Q = "hello or moon or world".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Content, &mut known),
+            MatchState::Found
+        );
+        assert_eq!(tree.atom_count(&known), 2);
+        assert_eq!(tree.candidates(&known).len(), 2);
+    }
+
+    #[test]
+    fn negated_and_file_name_subtrees_contribute_no_atoms() {
+        let (_dir, shard) = greetings();
+        let q: Q = "world -moon (type:file hello)".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Content, &mut known),
+            MatchState::Found
+        );
+        assert_eq!(tree.atom_count(&known), 1);
+    }
+
+    #[test]
+    fn branch_mask_unions_the_matched_branch_atoms() {
+        let (_dir, shard) = greetings();
+        let q: Q = "branch:dev or branch:main".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut content = ContentProvider::new(&shard);
+
+        tree.prepare(DocId(1));
+        content.set_document(DocId(1));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Const, &mut known),
+            MatchState::Found
+        );
+        assert_eq!(tree.branch_mask(&known), BranchMask(0b11));
+
+        tree.prepare(DocId(2));
+        content.set_document(DocId(2));
+        let mut known = Known::default();
+        assert_eq!(
+            tree.eval(&mut content, Cost::Const, &mut known),
+            MatchState::Found
+        );
+        assert_eq!(tree.branch_mask(&known), BranchMask(0b10));
+    }
+
+    #[test]
+    fn stats_report_ngram_lookups_of_absent_substrings_once() {
+        let (_dir, shard) = greetings();
+        // Case-sensitive: one lookup for the first, absent, ngram.
+        let q: Q = "-ZZZ".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        let mut stats = Stats::default();
+        tree.update_stats(&mut stats);
+        assert_eq!(stats.ngram_lookups, 1);
+        tree.update_stats(&mut stats);
+        assert_eq!(stats.ngram_lookups, 1);
+    }
+
+    #[test]
+    fn match_all_visits_every_document() {
+        let (_dir, shard) = greetings();
+        let mut tree = MatchTreeBuilder::new(&shard)
+            .build(&Q::Const(zoekt_query::Const::MatchAll))
+            .unwrap();
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(0)));
+        tree.prepare(DocId(1));
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(2)));
+    }
+
+    #[test]
+    fn disjunction_peeks_the_earliest_child_document() {
+        let (_dir, shard) = greetings();
+        let q: Q = "moon or say".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(1)));
+    }
+
+    #[test]
+    fn conjunction_peeks_the_latest_child_document() {
+        let (_dir, shard) = greetings();
+        let q: Q = "moon say".parse().unwrap();
+        let mut tree = MatchTreeBuilder::new(&shard).build(&q).unwrap();
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(2)));
+    }
+
+    #[test]
+    fn match_nothing_has_no_next_document() {
+        let (_dir, shard) = greetings();
+        let mut tree = MatchTreeBuilder::new(&shard)
+            .build(&Q::Const(zoekt_query::Const::MatchNothing))
+            .unwrap();
+        assert_eq!(tree.next_doc(), NextDoc::End);
+        assert_eq!(matching_docs(&shard, "-zzzz zzzz"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn node_ids_follow_one_another() {
+        assert_eq!(NodeId::default().next(), NodeId(1));
+        assert_eq!(NodeId(41).next(), NodeId(42));
+    }
+
+    #[test]
+    fn costs_are_ordered_by_work() {
+        assert!(Cost::Const < Cost::Memory);
+        assert!(Cost::Memory < Cost::Content);
+        assert!(Cost::Content < Cost::Regexp);
+    }
+}

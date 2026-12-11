@@ -170,3 +170,239 @@ impl Q {
         (flat, rewrite)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::branch::{Branch, BranchMatch};
+    use crate::repo::{RepoIds, RepoSet};
+    use crate::result_type::ResultType;
+    use crate::text::{Case, TextQuery};
+
+    fn substring(pattern: &str) -> Q {
+        Q::Substring(Substring {
+            pattern: pattern.to_owned(),
+            case: Case::Insensitive,
+            scope: Scope::Any,
+        })
+    }
+
+    #[test]
+    fn drops_match_all_from_and() {
+        let q = Q::And(vec![
+            Q::Const(Const::MatchAll),
+            substring("a"),
+            substring("b"),
+        ]);
+        assert_eq!(q.simplify().to_string(), r#"(and substr:"a" substr:"b")"#);
+    }
+
+    #[test]
+    fn match_nothing_decides_and() {
+        let q = Q::And(vec![substring("a"), Q::Const(Const::MatchNothing)]);
+        assert_eq!(q.simplify().to_string(), "FALSE");
+    }
+
+    #[test]
+    fn drops_match_nothing_from_or() {
+        let q = Q::Or(vec![
+            Q::Const(Const::MatchNothing),
+            substring("a"),
+            substring("b"),
+        ]);
+        assert_eq!(q.simplify().to_string(), r#"(or substr:"a" substr:"b")"#);
+    }
+
+    #[test]
+    fn match_all_decides_or() {
+        let q = Q::Or(vec![substring("a"), Q::Const(Const::MatchAll)]);
+        assert_eq!(q.simplify().to_string(), "TRUE");
+    }
+
+    #[test]
+    fn empty_lists_become_their_neutral_constant() {
+        assert_eq!(Q::And(vec![]).simplify().to_string(), "TRUE");
+        assert_eq!(Q::Or(vec![]).simplify().to_string(), "FALSE");
+        assert_eq!(
+            Q::And(vec![Q::Const(Const::MatchAll)])
+                .simplify()
+                .to_string(),
+            "TRUE"
+        );
+    }
+
+    #[test]
+    fn negates_constants() {
+        assert_eq!(
+            Q::Not(Box::new(Q::Const(Const::MatchAll)))
+                .simplify()
+                .to_string(),
+            "FALSE"
+        );
+        assert_eq!(
+            Q::Not(Box::new(Q::Or(vec![]))).simplify().to_string(),
+            "TRUE"
+        );
+    }
+
+    #[test]
+    fn folds_constants_deep_in_the_tree() {
+        let q = Q::And(vec![
+            substring("a"),
+            Q::Or(vec![substring("b"), Q::Not(Box::new(Q::And(vec![])))]),
+        ]);
+        assert_eq!(q.simplify().to_string(), r#"(and substr:"a" substr:"b")"#);
+    }
+
+    #[test]
+    fn empty_atoms_fold_to_constants() {
+        assert_eq!(substring("").simplify().to_string(), "TRUE");
+        assert_eq!(
+            Q::Branch(Branch {
+                pattern: String::new(),
+                matching: BranchMatch::Exact,
+            })
+            .simplify()
+            .to_string(),
+            "TRUE"
+        );
+        let empty_ids: RepoIds = std::iter::empty().collect();
+        assert_eq!(Q::RepoIds(empty_ids).simplify().to_string(), "FALSE");
+        assert_eq!(
+            Q::RepoSet(RepoSet::default()).simplify().to_string(),
+            "FALSE"
+        );
+    }
+
+    #[test]
+    fn empty_regexp_folds_to_match_all() {
+        let TextQuery::Regexp(regexp) = TextQuery::parse("(?:)", Scope::Any).unwrap() else {
+            panic!("(?:) is not a literal");
+        };
+        assert_eq!(Q::Regexp(regexp).simplify().to_string(), "TRUE");
+    }
+
+    #[test]
+    fn type_over_constant_becomes_the_constant() {
+        let q = Q::Type(Type {
+            kind: ResultType::Repo,
+            child: TypeChild::Bound(Box::new(Q::Or(vec![]))),
+        });
+        assert_eq!(q.simplify().to_string(), "FALSE");
+    }
+
+    #[test]
+    fn unbound_type_is_left_alone() {
+        let q = Q::Type(Type {
+            kind: ResultType::Repo,
+            child: TypeChild::Unbound,
+        });
+        assert_eq!(q.simplify().to_string(), "(type:repo %!s(<nil>))");
+    }
+
+    #[test]
+    fn flattens_nested_lists_of_same_kind() {
+        let q = Q::And(vec![
+            Q::And(vec![
+                substring("a"),
+                Q::And(vec![substring("b"), substring("c")]),
+            ]),
+            substring("d"),
+        ]);
+        assert_eq!(
+            q.simplify().to_string(),
+            r#"(and substr:"a" substr:"b" substr:"c" substr:"d")"#
+        );
+        let q = Q::Or(vec![
+            Q::Or(vec![substring("a"), substring("b")]),
+            substring("c"),
+        ]);
+        assert_eq!(
+            q.simplify().to_string(),
+            r#"(or substr:"a" substr:"b" substr:"c")"#
+        );
+    }
+
+    #[test]
+    fn keeps_lists_of_different_kinds_nested() {
+        let q = Q::And(vec![
+            Q::Or(vec![substring("a"), substring("b")]),
+            substring("c"),
+        ]);
+        assert_eq!(
+            q.simplify().to_string(),
+            r#"(and (or substr:"a" substr:"b") substr:"c")"#
+        );
+    }
+
+    #[test]
+    fn unwraps_single_element_lists() {
+        let q = Q::Or(vec![Q::And(vec![Q::Not(Box::new(Q::Or(vec![
+            substring("a"),
+        ])))])]);
+        assert_eq!(q.simplify().to_string(), r#"(not substr:"a")"#);
+    }
+
+    #[test]
+    fn flattens_inside_type() {
+        let q = Q::Type(Type {
+            kind: ResultType::FileName,
+            child: TypeChild::Bound(Box::new(Q::Or(vec![Q::And(vec![substring("a")])]))),
+        });
+        assert_eq!(q.simplify().to_string(), r#"(type:filename substr:"a")"#);
+    }
+
+    #[test]
+    fn single_element_list_flatten_unwraps_once_and_reports_change() {
+        let (q, rewrite) = Q::And(vec![Q::And(vec![substring("a")])]).flatten();
+        assert_eq!(rewrite, Rewrite::Changed);
+        assert_eq!(q.to_string(), r#"(and substr:"a")"#);
+        let (_, rewrite) = substring("a").flatten();
+        assert_eq!(rewrite, Rewrite::Unchanged);
+    }
+
+    #[test]
+    fn expands_any_scope_substring_into_file_or_content() {
+        assert_eq!(
+            substring("x").expand_file_content().to_string(),
+            r#"(or file_substr:"x" content_substr:"x")"#
+        );
+    }
+
+    #[test]
+    fn expands_any_scope_regexp_into_file_or_content() {
+        let TextQuery::Regexp(regexp) = TextQuery::parse("a+", Scope::Any).unwrap() else {
+            panic!("a+ is not a literal");
+        };
+        assert_eq!(
+            Q::Regexp(regexp).expand_file_content().to_string(),
+            r#"(or file_regex:"a+" regex:"a+")"#
+        );
+    }
+
+    #[test]
+    fn leaves_scoped_atoms_unexpanded() {
+        let q = Q::Substring(Substring {
+            pattern: "x".to_owned(),
+            case: Case::Sensitive,
+            scope: Scope::FileName,
+        });
+        assert_eq!(
+            q.expand_file_content().to_string(),
+            r#"case_file_substr:"x""#
+        );
+        assert_eq!(
+            Q::Const(Const::MatchAll).expand_file_content().to_string(),
+            "TRUE"
+        );
+    }
+
+    #[test]
+    fn expands_every_atom_when_mapped_over_a_tree() {
+        let q = Q::Not(Box::new(substring("x")));
+        assert_eq!(
+            q.map(&mut Q::expand_file_content).to_string(),
+            r#"(not (or file_substr:"x" content_substr:"x"))"#
+        );
+    }
+}

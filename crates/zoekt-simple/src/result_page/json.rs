@@ -127,3 +127,140 @@ impl From<&RepoBranch> for RepoBranchJson {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result_page::{LineRanges, NumberedLine};
+
+    fn go_time_text(rfc3339: &str) -> String {
+        let time = chrono::DateTime::parse_from_rfc3339(rfc3339).unwrap();
+        let mut out = Vec::new();
+        go_time(&time, &mut serde_json::Serializer::new(&mut out)).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    fn page_json(page: &ResultPage) -> String {
+        JsonText(&ResultPageJson::from(page)).to_string()
+    }
+
+    #[test]
+    fn go_time_uses_z_for_utc_and_omits_a_zero_fraction() {
+        assert_eq!(
+            go_time_text("2024-01-02T03:04:05+00:00"),
+            r#""2024-01-02T03:04:05Z""#
+        );
+    }
+
+    #[test]
+    fn go_time_trims_trailing_zeros_of_the_fraction() {
+        assert_eq!(
+            go_time_text("2024-01-02T03:04:05.120000Z"),
+            r#""2024-01-02T03:04:05.12Z""#
+        );
+        assert_eq!(
+            go_time_text("2024-01-02T03:04:05.000000001Z"),
+            r#""2024-01-02T03:04:05.000000001Z""#
+        );
+    }
+
+    #[test]
+    fn go_time_writes_non_zero_offsets_as_hours_and_minutes() {
+        assert_eq!(
+            go_time_text("2024-01-02T03:04:05+05:30"),
+            r#""2024-01-02T03:04:05+05:30""#
+        );
+        assert_eq!(
+            go_time_text("2024-01-02T03:04:05-08:00"),
+            r#""2024-01-02T03:04:05-08:00""#
+        );
+    }
+
+    #[test]
+    fn go_zero_time_is_year_one() {
+        let zero = zoekt_index::Timestamp::default();
+        let mut out = Vec::new();
+        go_time(
+            zero.as_datetime(),
+            &mut serde_json::Serializer::new(&mut out),
+        )
+        .unwrap();
+        assert_eq!(out, br#""0001-01-01T00:00:00Z""#);
+    }
+
+    #[test]
+    fn names_page_is_a_list_of_strings() {
+        let page = ResultPage::new(
+            5,
+            2,
+            PageResults::Names(vec![
+                ResultPath(b"a/b:x.go".to_vec()),
+                ResultPath(b"a/b:bad\xff".to_vec()),
+            ]),
+        );
+        assert_eq!(
+            page_json(&page),
+            r#"{"results":["a/b:x.go","a/b:bad�"],"returned":2,"total_matches":5,"truncated":true}"#
+        );
+    }
+
+    #[test]
+    fn empty_names_page_has_an_empty_list() {
+        let page = ResultPage::new(0, 0, PageResults::Names(Vec::new()));
+        assert_eq!(
+            page_json(&page),
+            r#"{"results":[],"returned":0,"total_matches":0,"truncated":false}"#
+        );
+    }
+
+    #[test]
+    fn lines_page_maps_files_to_line_ranges() {
+        let ranges: LineRanges = vec![
+            NumberedLine {
+                number: 3,
+                text: LineText(b"three".to_vec()),
+            },
+            NumberedLine {
+                number: 4,
+                text: LineText(b"f\xf0\x9f".to_vec()),
+            },
+            NumberedLine {
+                number: 9,
+                text: LineText(b"nine \"q\"".to_vec()),
+            },
+        ]
+        .into_iter()
+        .collect();
+        let page = ResultPage::new(
+            1,
+            1,
+            PageResults::Lines(BTreeMap::from([(ResultPath(b"r:f.go".to_vec()), ranges)])),
+        );
+        assert_eq!(
+            page_json(&page),
+            r#"{"results":{"r:f.go":{"3-4":"three\nf��","9":"nine \"q\""}},"returned":1,"total_matches":1,"truncated":false}"#
+        );
+    }
+
+    #[test]
+    fn repos_page_lists_details_with_go_times() {
+        let detail = RepoDetail {
+            name: zoekt_index::RepoName("h/o/r".to_owned()),
+            branches: vec![RepoBranch {
+                name: zoekt_index::BranchName("main".to_owned()),
+                version: zoekt_index::CommitId("abc".to_owned()),
+            }],
+            latest_commit_date: chrono::DateTime::parse_from_rfc3339("2024-01-02T03:04:05+02:00")
+                .unwrap()
+                .into(),
+            index_time: chrono::DateTime::parse_from_rfc3339("2024-03-04T05:06:07.5Z")
+                .unwrap()
+                .into(),
+        };
+        let page = ResultPage::new(1, 1, PageResults::Repos(vec![detail]));
+        assert_eq!(
+            page_json(&page),
+            r#"{"results":[{"name":"h/o/r","branches":[{"name":"main","version":"abc"}],"latest_commit_date":"2024-01-02T03:04:05+02:00","index_time":"2024-03-04T05:06:07.5Z"}],"returned":1,"total_matches":1,"truncated":false}"#
+        );
+    }
+}

@@ -60,3 +60,44 @@ impl From<&[u32]> for RuneOffsetMap {
         RuneOffsetMap(corrections)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_only_samples_that_break_the_ascii_assumption() {
+        let map = RuneOffsetMap::from(&[0, 100, 250, 350][..]);
+        assert_eq!(
+            map,
+            RuneOffsetMap(vec![RuneOffsetCorrection {
+                rune: RuneOffset(200),
+                byte: CorpusOffset(250),
+            }])
+        );
+        assert_eq!(map.size_bytes(), 8);
+    }
+
+    #[test]
+    fn looks_up_from_the_nearest_preceding_sample() {
+        let map = RuneOffsetMap::from(&[0, 100, 250, 350][..]);
+        assert_eq!(map.lookup(RuneOffset(0)), (0, 0));
+        assert_eq!(map.lookup(RuneOffset(150)), (100, 50));
+        assert_eq!(map.lookup(RuneOffset(230)), (250, 30));
+        assert_eq!(map.lookup(RuneOffset(330)), (350, 30));
+    }
+
+    #[test]
+    fn ascii_corpus_needs_no_corrections() {
+        let map = RuneOffsetMap::from(&[0, 100, 200][..]);
+        assert_eq!(map, RuneOffsetMap::default());
+        assert_eq!(map.lookup(RuneOffset(257)), (200, 57));
+    }
+
+    #[test]
+    fn records_a_correction_at_the_first_sample() {
+        let map = RuneOffsetMap::from(&[5][..]);
+        assert_eq!(map.lookup(RuneOffset(10)), (5, 10));
+        assert_eq!(map.lookup(RuneOffset(120)), (105, 20));
+    }
+}

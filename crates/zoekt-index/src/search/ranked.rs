@@ -134,3 +134,103 @@ impl RankedShard {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::set::tests::{repository, shard_file};
+    use zoekt_query::Q;
+
+    fn ranked(dir: &std::path::Path, repository: Repository) -> RankedShard {
+        let path = shard_file(dir, repository, &[("a.go", "foo\n")]);
+        RankedShard::new(Shard::open(&path).unwrap())
+    }
+
+    #[test]
+    fn priority_comes_from_raw_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = repository("alpha", 1);
+        repo.raw_config
+            .insert("priority".to_owned(), "7.5".to_owned());
+        assert_eq!(ranked(dir.path(), repo).priority, 7.5);
+    }
+
+    #[test]
+    fn negative_priority_is_raised_to_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = repository("alpha", 1);
+        repo.raw_config
+            .insert("priority".to_owned(), "-3".to_owned());
+        assert_eq!(ranked(dir.path(), repo).priority, 0.0);
+    }
+
+    #[test]
+    fn tombstoned_repositories_are_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut repo = repository("alpha", 1);
+        repo.tombstone = Tombstone::Tombstoned;
+        assert_eq!(ranked(dir.path(), repo).repos().count(), 0);
+    }
+
+    #[test]
+    fn higher_priority_ranks_first_then_name() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut important = repository("zeta", 1);
+        important
+            .raw_config
+            .insert("priority".to_owned(), "2".to_owned());
+        let important = ranked(first.path(), important);
+        let alpha = ranked(second.path(), repository("alpha", 2));
+        assert_eq!(important.rank_order(&alpha), Ordering::Less);
+        assert_eq!(alpha.rank_order(&important), Ordering::Greater);
+
+        let third = tempfile::tempdir().unwrap();
+        let beta = ranked(third.path(), repository("beta", 3));
+        assert_eq!(alpha.rank_order(&beta), Ordering::Less);
+        assert_eq!(beta.rank_order(&alpha), Ordering::Greater);
+        assert_eq!(alpha.rank_order(&alpha), Ordering::Equal);
+    }
+
+    #[test]
+    fn shard_with_live_repository_ranks_before_one_without() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut gone = repository("aaa", 1);
+        gone.tombstone = Tombstone::Tombstoned;
+        let gone = ranked(first.path(), gone);
+        let live = ranked(second.path(), repository("zzz", 2));
+        assert_eq!(live.rank_order(&gone), Ordering::Less);
+        assert_eq!(gone.rank_order(&live), Ordering::Greater);
+    }
+
+    #[test]
+    fn search_and_list_answer_for_the_shard() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard = ranked(dir.path(), repository("alpha", 1));
+        let q: Q = "foo".parse().unwrap();
+        let ctx = SearchContext::background();
+        let result = shard.search(&ctx, &q, &SearchOptions::default()).unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert_eq!(result.stats.crashes, 0);
+        let list = shard.list(&ctx, &q, &ListOptions::default()).unwrap();
+        assert!(matches!(list.repos, crate::ListedRepos::Entries(entries) if entries.len() == 1));
+    }
+
+    #[test]
+    fn shard_errors_propagate_instead_of_counting_crashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard = ranked(dir.path(), repository("alpha", 1));
+        let ctx = SearchContext::background();
+        let q: Q = "type:repo foo".parse().unwrap();
+        assert!(matches!(
+            shard.search(&ctx, &q, &SearchOptions::default()),
+            Err(SearchError::MatchTree(_))
+        ));
+        let q: Q = "foo".parse().unwrap();
+        assert!(matches!(
+            shard.list(&ctx, &q, &ListOptions::from(7)),
+            Err(SearchError::ListField(crate::ListFieldError::Unknown(7)))
+        ));
+    }
+}

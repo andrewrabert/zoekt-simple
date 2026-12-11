@@ -265,3 +265,190 @@ impl ShardScanner {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::set::tests::{loaded, repository, shard_file};
+
+    fn scanner(dir: &std::path::Path) -> ShardScanner {
+        ShardScanner {
+            dir: IndexDir::from(dir.to_path_buf()),
+            files: HashMap::new(),
+            shards: Arc::new(ShardSet::new()),
+        }
+    }
+
+    fn tracked(scanner: &ShardScanner) -> Vec<String> {
+        let mut names: Vec<String> = scanner
+            .files
+            .keys()
+            .map(|path| {
+                path.as_path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    fn loaded_repos(scanner: &ShardScanner) -> Vec<String> {
+        loaded(&scanner.shards)
+            .shards
+            .iter()
+            .flat_map(|shard| shard.repos().map(|r| r.name.0.clone()).collect::<Vec<_>>())
+            .collect()
+    }
+
+    #[test]
+    fn loads_shards_found_in_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        shard_file(dir.path(), repository("alpha", 1), &[("a", "foo\n")]);
+        let mut scanner = scanner(dir.path());
+        scanner.scan();
+        assert_eq!(tracked(&scanner), ["alpha_v16.00000.zoekt"]);
+        assert_eq!(loaded_repos(&scanner), ["alpha"]);
+        assert_eq!(
+            loaded(&scanner.shards).readiness,
+            crate::search::set::Readiness::Ready
+        );
+    }
+
+    #[test]
+    fn only_the_newest_readable_format_of_a_name_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "a_v15.00000.zoekt",
+            "a_v16.00000.zoekt",
+            "b_v16.00000.zoekt",
+            "b_v17.00000.zoekt",
+            "c_v18.00000.zoekt",
+        ] {
+            fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let mut scanner = scanner(dir.path());
+        scanner.scan();
+        assert_eq!(
+            tracked(&scanner),
+            ["a_v16.00000.zoekt", "b_v17.00000.zoekt"]
+        );
+    }
+
+    #[test]
+    fn ignores_files_without_the_shard_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "a_v16.00000.zoekt.meta",
+            "a_v16.00000.zoekt.123.tmp",
+            "notes.txt",
+        ] {
+            fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let mut scanner = scanner(dir.path());
+        scanner.scan();
+        assert!(tracked(&scanner).is_empty());
+    }
+
+    #[test]
+    fn unversioned_shard_names_are_tracked() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("plain.zoekt"), b"x").unwrap();
+        let mut scanner = scanner(dir.path());
+        scanner.scan();
+        assert_eq!(tracked(&scanner), ["plain.zoekt"]);
+    }
+
+    #[test]
+    fn records_the_meta_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a_v16.00000.zoekt");
+        fs::write(&path, b"x").unwrap();
+        let mut scanner = scanner(dir.path());
+        scanner.scan();
+        assert_eq!(
+            scanner.files[&ShardPath::from(path.clone())].meta,
+            MetaFile::Absent
+        );
+
+        fs::write(dir.path().join("a_v16.00000.zoekt.meta"), b"{}").unwrap();
+        scanner.scan();
+        assert!(matches!(
+            scanner.files[&ShardPath::from(path)].meta,
+            MetaFile::Present(_)
+        ));
+    }
+
+    #[test]
+    fn unchanged_directory_reloads_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        shard_file(dir.path(), repository("alpha", 1), &[("a", "foo\n")]);
+        let mut scanner = scanner(dir.path());
+        scanner.scan();
+        let before = loaded(&scanner.shards).shards;
+        scanner.scan();
+        assert!(Arc::ptr_eq(&before, &loaded(&scanner.shards).shards));
+    }
+
+    #[test]
+    fn removed_shards_are_unloaded_and_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = shard_file(dir.path(), repository("alpha", 1), &[("a", "foo\n")]);
+        shard_file(dir.path(), repository("beta", 2), &[("b", "foo\n")]);
+        let mut scanner = scanner(dir.path());
+        scanner.scan();
+        fs::remove_file(path.as_path()).unwrap();
+        scanner.scan();
+        assert_eq!(tracked(&scanner), ["beta_v16.00000.zoekt"]);
+        assert_eq!(loaded_repos(&scanner), ["beta"]);
+    }
+
+    #[test]
+    fn missing_directory_finds_nothing_but_becomes_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut scanner = scanner(&dir.path().join("missing"));
+        scanner.scan();
+        assert!(tracked(&scanner).is_empty());
+        assert_eq!(
+            loaded(&scanner.shards).readiness,
+            crate::search::set::Readiness::Ready
+        );
+    }
+
+    #[test]
+    fn watcher_loads_shards_written_after_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let shards = Arc::new(ShardSet::new());
+        let watcher = DirectoryWatcher::start(
+            IndexDir::from(dir.path().to_path_buf()),
+            Arc::clone(&shards),
+        );
+        let ready = |want: usize| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                let snapshot = loaded(&shards);
+                if snapshot.readiness == crate::search::set::Readiness::Ready
+                    && snapshot.shards.len() == want
+                {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            false
+        };
+        assert!(ready(0), "the initial scan marks the set ready");
+
+        // Write under a temporary name and rename, as the builder does.
+        let staging = tempfile::tempdir().unwrap();
+        let written = shard_file(staging.path(), repository("alpha", 1), &[("a", "foo\n")]);
+        fs::rename(
+            written.as_path(),
+            dir.path().join(written.as_path().file_name().unwrap()),
+        )
+        .unwrap();
+        assert!(ready(1), "a new shard file triggers a rescan");
+        drop(watcher);
+    }
+}

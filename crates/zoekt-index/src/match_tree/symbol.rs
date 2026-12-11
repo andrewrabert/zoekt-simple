@@ -216,3 +216,261 @@ impl<'s> SymbolSubstrMatchTree<'s> {
         *self.substr.current_mut() = trimmed;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use zoekt_query::{Case, Flags, Regexp, RegexpQuery, Scope};
+
+    use crate::doc_section::ByteSection;
+    use crate::document::DocumentSymbol;
+    use crate::eval::candidate::SubstrPattern;
+    use crate::file_match::Symbol;
+    use crate::match_tree::cursor::DocCursor;
+    use crate::match_tree::tests::{document, matching_docs, shard};
+    use crate::match_tree::{Node, NodeId};
+
+    fn query(pattern: &str) -> RegexpQuery {
+        RegexpQuery {
+            regexp: Regexp::parse(pattern, Flags::PERL).unwrap(),
+            case: Case::Sensitive,
+            scope: Scope::Content,
+        }
+    }
+
+    /// Document 0 mentions hello in a comment and defines the symbols
+    /// hello (bytes 14..19) and world (bytes 30..35); document 1 mentions
+    /// hello but defines no symbol.
+    fn symbols() -> (tempfile::TempDir, Shard) {
+        let mut defining = document(
+            "main.go",
+            "// hello\nfunc hello() {}\nfunc world() {}\n",
+            &["main"],
+        );
+        defining.symbols = [("hello", 14), ("world", 30)]
+            .into_iter()
+            .map(|(name, start)| DocumentSymbol {
+                section: ByteSection {
+                    start: ByteOffset(start),
+                    end: ByteOffset(start + 5),
+                },
+                symbol: Symbol {
+                    sym: name.to_owned(),
+                    kind: "function".to_owned(),
+                    ..Symbol::default()
+                },
+            })
+            .collect();
+        shard(vec![
+            defining,
+            document("notes.txt", "hello there\n", &["main"]),
+        ])
+    }
+
+    #[test]
+    fn match_everything_regexps_are_any_symbol() {
+        for pattern in [".*", "(.*)", "(?s:.*)", "((.*))"] {
+            assert!(
+                matches!(
+                    SymbolPattern::new(&query(pattern)).unwrap(),
+                    SymbolPattern::Any
+                ),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_regexps_are_symbol_regexps() {
+        for pattern in [".+", "a.*", "[a-z]*", "hel+o"] {
+            assert!(
+                matches!(
+                    SymbolPattern::new(&query(pattern)).unwrap(),
+                    SymbolPattern::Regexp(_)
+                ),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn substring_keeps_only_candidates_inside_symbols() {
+        let (_dir, shard) = symbols();
+        let pattern = Arc::new(SubstrPattern::new("hello", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SymbolSubstrMatchTree::new(
+            SubstrMatchTree::new(pattern, MatchSite::Content, ngrams),
+            &shard,
+        );
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(
+            tree.substr()
+                .current()
+                .iter()
+                .map(|c| (c.rune_offset, c.symbol))
+                .collect::<Vec<_>>(),
+            vec![(RuneOffset(14), SectionOverlap::Section(SectionIndex(0)))]
+        );
+        assert_eq!(
+            tree.substr_mut().matches(&mut content, Cost::Content),
+            MatchState::Found
+        );
+        assert_eq!(tree.substr().current()[0].byte_offset, ByteOffset(14));
+    }
+
+    #[test]
+    fn substring_in_a_later_symbol_is_tagged_with_that_section() {
+        let (_dir, shard) = symbols();
+        let pattern = Arc::new(SubstrPattern::new("orl", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SymbolSubstrMatchTree::new(
+            SubstrMatchTree::new(pattern, MatchSite::Content, ngrams),
+            &shard,
+        );
+        tree.prepare(DocId(0));
+        assert_eq!(
+            tree.substr()
+                .current()
+                .iter()
+                .map(|c| (c.rune_offset, c.symbol))
+                .collect::<Vec<_>>(),
+            vec![(RuneOffset(31), SectionOverlap::Section(SectionIndex(1)))]
+        );
+    }
+
+    #[test]
+    fn substring_crossing_a_symbol_end_is_dropped() {
+        let (_dir, shard) = symbols();
+        let pattern = Arc::new(SubstrPattern::new("hello(", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SymbolSubstrMatchTree::new(
+            SubstrMatchTree::new(pattern, MatchSite::Content, ngrams),
+            &shard,
+        );
+        tree.prepare(DocId(0));
+        assert!(tree.substr().current().is_empty());
+    }
+
+    #[test]
+    fn substring_in_a_document_without_symbols_has_no_candidates() {
+        let (_dir, shard) = symbols();
+        let pattern = Arc::new(SubstrPattern::new("hello", Case::Sensitive));
+        let ngrams = shard.ngram_matches(&pattern, MatchSite::Content).unwrap();
+        let mut tree = SymbolSubstrMatchTree::new(
+            SubstrMatchTree::new(pattern, MatchSite::Content, ngrams),
+            &shard,
+        );
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        tree.prepare(DocId(1));
+        content.set_document(DocId(1));
+        assert!(tree.substr().current().is_empty());
+        assert_eq!(
+            tree.substr_mut().matches(&mut content, Cost::Content),
+            MatchState::NotFound
+        );
+    }
+
+    #[test]
+    fn any_symbol_pattern_matches_each_whole_section() {
+        let (_dir, shard) = symbols();
+        let child = MatchTree::new(NodeId::default(), Node::BruteForce(DocCursor::default()));
+        let mut tree = SymbolRegexpMatchTree::new(child, SymbolPattern::new(&query(".*")).unwrap());
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(
+            tree.matches(&mut content, Cost::Content),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(tree.matches(&mut content, Cost::Regexp), MatchState::Found);
+        assert_eq!(
+            tree.found()
+                .iter()
+                .map(|c| (c.byte_offset, c.len, c.symbol))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    ByteOffset(14),
+                    ByteLen(5),
+                    SectionOverlap::Section(SectionIndex(0))
+                ),
+                (
+                    ByteOffset(30),
+                    ByteLen(5),
+                    SectionOverlap::Section(SectionIndex(1))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn symbol_regexp_takes_the_first_match_in_each_section() {
+        let (_dir, shard) = symbols();
+        let child = MatchTree::new(NodeId::default(), Node::BruteForce(DocCursor::default()));
+        let mut tree = SymbolRegexpMatchTree::new(child, SymbolPattern::new(&query("l+")).unwrap());
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(tree.matches(&mut content, Cost::Regexp), MatchState::Found);
+        assert_eq!(
+            tree.found()
+                .iter()
+                .map(|c| (c.byte_offset, c.len, c.symbol))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    ByteOffset(16),
+                    ByteLen(2),
+                    SectionOverlap::Section(SectionIndex(0))
+                ),
+                (
+                    ByteOffset(33),
+                    ByteLen(1),
+                    SectionOverlap::Section(SectionIndex(1))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn symbol_regexp_ignores_matches_outside_symbols() {
+        let (_dir, shard) = symbols();
+        let child = MatchTree::new(NodeId::default(), Node::BruteForce(DocCursor::default()));
+        let mut tree =
+            SymbolRegexpMatchTree::new(child, SymbolPattern::new(&query("func|there")).unwrap());
+        let mut content = ContentProvider::new(&shard);
+        tree.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(
+            tree.matches(&mut content, Cost::Regexp),
+            MatchState::NotFound
+        );
+        tree.prepare(DocId(1));
+        content.set_document(DocId(1));
+        assert!(tree.found().is_empty());
+        assert_eq!(
+            tree.matches(&mut content, Cost::Regexp),
+            MatchState::NotFound
+        );
+        assert_eq!(
+            tree.matches(&mut content, Cost::Const),
+            MatchState::NotFound
+        );
+    }
+
+    #[test]
+    fn symbol_queries_match_only_defining_documents() {
+        let (_dir, shard) = symbols();
+        assert_eq!(matching_docs(&shard, "sym:hello"), vec![0]);
+        assert_eq!(matching_docs(&shard, "sym:wor"), vec![0]);
+        assert_eq!(matching_docs(&shard, "sym:there"), Vec::<u32>::new());
+        assert_eq!(matching_docs(&shard, "sym:hel+o"), vec![0]);
+        assert_eq!(matching_docs(&shard, "sym:he"), vec![0]);
+    }
+}

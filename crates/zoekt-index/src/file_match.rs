@@ -230,3 +230,81 @@ impl fmt::Display for GoFloat {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_file() -> FileMatch {
+        FileMatch {
+            file_name: FileName::default(),
+            repository: RepoName::default(),
+            sub_repository: SubRepository::Root,
+            version: FileVersion::Unbranched,
+            language: String::new(),
+            debug: String::new(),
+            branches: Vec::new(),
+            matches: Matches::Lines(Vec::new()),
+            content: FileContent::Omitted,
+            checksum: Checksum::default(),
+            score: 0.0,
+            repository_priority: 0.0,
+            repository_id: zoekt_query::RepoId::default(),
+        }
+    }
+
+    #[test]
+    fn file_name_displays_invalid_utf8_bytes_as_replacement_runes() {
+        let name = FileName::from(b"dir/\xFFa\xC3\xA9.txt".to_vec());
+        assert_eq!(name.to_string(), "dir/\u{FFFD}aé.txt");
+        assert_eq!(name.as_bytes(), b"dir/\xFFa\xC3\xA9.txt");
+    }
+
+    #[test]
+    fn match_site_displays_go_names() {
+        assert_eq!(MatchSite::Content.to_string(), "content");
+        assert_eq!(MatchSite::FileName.to_string(), "filename");
+    }
+
+    #[test]
+    fn add_score_records_raw_and_computed_values_when_debugging() {
+        let mut file = empty_file();
+        file.add_score("atom", 2.5, RawScore::Raw(0.125), DebugScore::Record);
+        file.add_score("fragment", 1.0, RawScore::Unrecorded, DebugScore::Record);
+        assert_eq!(file.debug, "atom(0.125):2.50, fragment:1.00, ");
+        assert_eq!(file.score, 3.5);
+    }
+
+    #[test]
+    fn add_score_skips_debug_text_for_zero_contributions() {
+        let mut file = empty_file();
+        file.add_score("nothing", 0.0, RawScore::Raw(4.0), DebugScore::Record);
+        assert_eq!(file.debug, "");
+        assert_eq!(file.score, 0.0);
+    }
+
+    #[test]
+    fn add_score_without_debugging_only_adds() {
+        let mut file = empty_file();
+        file.add_score("atom", 7.0, RawScore::Raw(1.0), DebugScore::Skip);
+        assert_eq!(file.debug, "");
+        assert_eq!(file.score, 7.0);
+    }
+
+    #[test]
+    fn add_score_formats_floats_as_go_does() {
+        let mut file = empty_file();
+        file.add_score("a", 1.005, RawScore::Raw(0.1 + 0.2), DebugScore::Record);
+        file.add_score(
+            "b",
+            f64::INFINITY,
+            RawScore::Raw(f64::NAN),
+            DebugScore::Record,
+        );
+        file.add_score("c", -1.0, RawScore::Raw(1e21), DebugScore::Record);
+        assert_eq!(
+            file.debug,
+            "a(0.30000000000000004):1.00, b(NaN):+Inf, c(1000000000000000000000):-1.00, "
+        );
+    }
+}

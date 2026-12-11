@@ -136,3 +136,155 @@ impl SubmoduleUrl {
             .map_err(SubmoduleUrlError::Parse)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree_path(text: &str) -> TreePath {
+        TreePath::from(BString::from(text))
+    }
+
+    fn base(text: &str) -> BaseUrl {
+        BaseUrl::Known(Box::new(text.parse().expect("the base URL parses")))
+    }
+
+    #[test]
+    fn maps_submodule_paths_to_their_urls() {
+        let modules = GitModules::parse(
+            b"[submodule \"lib\"]\n\tpath = third_party/lib\n\turl = https://example.com/lib.git\n",
+        )
+        .expect(".gitmodules parses");
+        assert_eq!(
+            modules.url(&tree_path("third_party/lib")),
+            SubmoduleEntry::Declared(&SubmoduleUrl("https://example.com/lib.git".to_owned()))
+        );
+    }
+
+    #[test]
+    fn undeclared_path_has_no_entry() {
+        let modules = GitModules::parse(b"[submodule \"lib\"]\n\tpath = lib\n\turl = u\n")
+            .expect(".gitmodules parses");
+        assert_eq!(modules.url(&tree_path("other")), SubmoduleEntry::Undeclared);
+        assert_eq!(
+            GitModules::default().url(&tree_path("lib")),
+            SubmoduleEntry::Undeclared
+        );
+    }
+
+    #[test]
+    fn skips_a_leading_byte_order_mark() {
+        let modules =
+            GitModules::parse(b"\xef\xbb\xbf[submodule \"a\"]\n\tpath = a\n\turl = ../a.git\n")
+                .expect(".gitmodules parses");
+        assert_eq!(
+            modules.url(&tree_path("a")),
+            SubmoduleEntry::Declared(&SubmoduleUrl("../a.git".to_owned()))
+        );
+    }
+
+    #[test]
+    fn ignores_other_sections_and_unnamed_submodule_sections() {
+        let modules = GitModules::parse(
+            b"[core]\n\tpath = core\n[submodule]\n\tpath = unnamed\n\turl = u\n[remote \"x\"]\n\tpath = x\n\turl = u\n",
+        )
+        .expect(".gitmodules parses");
+        for path in ["core", "unnamed", "x"] {
+            assert_eq!(
+                modules.url(&tree_path(path)),
+                SubmoduleEntry::Undeclared,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn sections_with_the_same_name_merge_and_the_last_value_wins() {
+        let modules = GitModules::parse(
+            b"[submodule \"a\"]\n\tpath = a\n\turl = first\n[submodule \"a\"]\n\turl = second\n",
+        )
+        .expect(".gitmodules parses");
+        assert_eq!(
+            modules.url(&tree_path("a")),
+            SubmoduleEntry::Declared(&SubmoduleUrl("second".to_owned()))
+        );
+    }
+
+    #[test]
+    fn submodule_without_url_maps_to_an_empty_url() {
+        let modules =
+            GitModules::parse(b"[submodule \"a\"]\n\tpath = a\n").expect(".gitmodules parses");
+        assert_eq!(
+            modules.url(&tree_path("a")),
+            SubmoduleEntry::Declared(&SubmoduleUrl(String::new()))
+        );
+    }
+
+    #[test]
+    fn keeps_several_submodules() {
+        let modules = GitModules::parse(
+            b"[submodule \"a\"]\n\tpath = a\n\turl = ua\n[submodule \"b\"]\n\tpath = b\n\turl = ub\n",
+        )
+        .expect(".gitmodules parses");
+        assert_eq!(
+            modules.url(&tree_path("a")),
+            SubmoduleEntry::Declared(&SubmoduleUrl("ua".to_owned()))
+        );
+        assert_eq!(
+            modules.url(&tree_path("b")),
+            SubmoduleEntry::Declared(&SubmoduleUrl("ub".to_owned()))
+        );
+    }
+
+    #[test]
+    fn malformed_file_fails_to_decode() {
+        let error = GitModules::parse(b"[submodule \"a\"\n\tpath = a\n")
+            .expect_err("an unterminated section header fails");
+        assert_eq!(error.to_string(), "decode .gitmodules content");
+        assert_eq!(error.content, "[submodule \"a\"\n\tpath = a\n");
+    }
+
+    #[test]
+    fn resolving_without_a_base_url_fails() {
+        assert_eq!(
+            SubmoduleUrl("../lib.git".to_owned()).resolve(&BaseUrl::Unknown),
+            Err(SubmoduleUrlError::NoBase)
+        );
+        assert_eq!(
+            SubmoduleUrl("https://example.com/lib.git".to_owned()).resolve(&BaseUrl::Unknown),
+            Err(SubmoduleUrlError::NoBase)
+        );
+    }
+
+    #[test]
+    fn parent_relative_url_joins_onto_the_base_path() {
+        let resolved = SubmoduleUrl("../lib.git".to_owned())
+            .resolve(&base("https://example.com/org/repo"))
+            .expect("the URL resolves");
+        assert_eq!(resolved.to_string(), "https://example.com/org/lib.git");
+    }
+
+    #[test]
+    fn dot_relative_url_joins_below_the_base_path() {
+        let resolved = SubmoduleUrl("./sub".to_owned())
+            .resolve(&base("https://example.com/org/repo"))
+            .expect("the URL resolves");
+        assert_eq!(resolved.to_string(), "https://example.com/org/repo/sub");
+    }
+
+    #[test]
+    fn absolute_url_ignores_the_base() {
+        let resolved = SubmoduleUrl("https://other.example/lib".to_owned())
+            .resolve(&base("https://example.com/org/repo"))
+            .expect("the URL resolves");
+        assert_eq!(resolved.to_string(), "https://other.example/lib");
+    }
+
+    #[test]
+    fn unparsable_absolute_url_fails() {
+        assert!(matches!(
+            SubmoduleUrl("://lib".to_owned()).resolve(&base("https://example.com/org/repo")),
+            Err(SubmoduleUrlError::Parse(_))
+        ));
+    }
+}

@@ -55,3 +55,83 @@ impl Iterator for GoRunes<'_> {
         (self.0.len().div_ceil(4), Some(self.0.len()))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(bytes: &[u8]) -> Vec<(char, usize)> {
+        let mut runes = GoRunes::from(bytes);
+        std::iter::from_fn(|| runes.next_with_width()).collect()
+    }
+
+    #[test]
+    fn decodes_ascii_and_multibyte_runes_with_their_widths() {
+        assert_eq!(
+            decode("aé€😀".as_bytes()),
+            vec![('a', 1), ('é', 2), ('€', 3), ('😀', 4)]
+        );
+    }
+
+    #[test]
+    fn invalid_lead_byte_decodes_to_one_replacement_per_byte() {
+        assert_eq!(
+            decode(&[0xFF, b'x', 0x80]),
+            vec![('\u{FFFD}', 1), ('x', 1), ('\u{FFFD}', 1)]
+        );
+    }
+
+    #[test]
+    fn truncated_sequence_decodes_each_byte_as_replacement() {
+        assert_eq!(
+            decode(&[0xE2, 0x82]),
+            vec![('\u{FFFD}', 1), ('\u{FFFD}', 1)]
+        );
+    }
+
+    #[test]
+    fn surrogate_encoding_is_invalid() {
+        assert_eq!(
+            GoRunes::from(&[0xED, 0xA0, 0x80][..]).collect::<String>(),
+            "\u{FFFD}\u{FFFD}\u{FFFD}"
+        );
+    }
+
+    #[test]
+    fn overlong_encoding_is_invalid() {
+        assert_eq!(
+            GoRunes::from(&[0xC0, 0x80][..]).collect::<String>(),
+            "\u{FFFD}\u{FFFD}"
+        );
+        assert_eq!(
+            GoRunes::from(&[0xE0, 0x80, 0x80][..]).collect::<String>(),
+            "\u{FFFD}\u{FFFD}\u{FFFD}"
+        );
+    }
+
+    #[test]
+    fn code_points_above_unicode_range_are_invalid() {
+        assert_eq!(
+            GoRunes::from(&[0xF4, 0x90, 0x80, 0x80][..]).count(),
+            4,
+            "U+110000 must decode as four replacement runes"
+        );
+        assert_eq!(GoRunes::from(&[0xF5, 0x80][..]).count(), 2);
+    }
+
+    #[test]
+    fn remaining_bytes_follow_the_decoded_rune() {
+        let mut runes = GoRunes::from("€b".as_bytes());
+        assert_eq!(runes.next(), Some('€'));
+        assert_eq!(runes.as_bytes(), b"b");
+        assert_eq!(runes.next(), Some('b'));
+        assert_eq!(runes.as_bytes(), b"");
+        assert_eq!(runes.next(), None);
+    }
+
+    #[test]
+    fn size_hint_bounds_rune_count_by_byte_count() {
+        assert_eq!(GoRunes::from(&b"hello"[..]).size_hint(), (2, Some(5)));
+        assert_eq!(GoRunes::from(&b""[..]).size_hint(), (0, Some(0)));
+    }
+}

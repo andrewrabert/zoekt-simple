@@ -253,3 +253,212 @@ impl Display for Token {
         write!(f, "{}:{}", self.kind, GoQuoted(&self.text))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn token(input: &str) -> Token {
+        match Token::next(input).unwrap() {
+            Lexed::Token(token) => token,
+            Lexed::EndOfInput => panic!("no token in {input:?}"),
+        }
+    }
+
+    fn expect(kind: TokenKind, text: &str, input_len: usize) -> Token {
+        Token {
+            kind,
+            text: text.to_owned(),
+            input_len,
+        }
+    }
+
+    #[test]
+    fn empty_input_is_end_of_input() {
+        assert_eq!(Token::next("").unwrap(), Lexed::EndOfInput);
+    }
+
+    #[test]
+    fn leading_space_yields_end_of_input() {
+        // The caller trims separators; a token never starts with one.
+        assert_eq!(Token::next(" foo").unwrap(), Lexed::EndOfInput);
+    }
+
+    #[test]
+    fn text_token_ends_at_whitespace() {
+        assert_eq!(token("foo bar"), expect(TokenKind::Text, "foo", 3));
+        assert_eq!(token("foo\tbar"), expect(TokenKind::Text, "foo", 3));
+        assert_eq!(token("foo\nbar"), expect(TokenKind::Text, "foo", 3));
+    }
+
+    #[test]
+    fn dash_is_negation() {
+        assert_eq!(token("-foo"), expect(TokenKind::Negate, "-", 1));
+    }
+
+    #[test]
+    fn paren_before_query_syntax_is_paren_open() {
+        assert_eq!(token("(file:x)"), expect(TokenKind::ParenOpen, "(", 1));
+        assert_eq!(token("(-repo:x)"), expect(TokenKind::ParenOpen, "(", 1));
+    }
+
+    #[test]
+    fn balanced_parens_without_space_stay_in_text() {
+        assert_eq!(
+            token("(foo)bar baz"),
+            expect(TokenKind::Text, "(foo)bar", 8)
+        );
+    }
+
+    #[test]
+    fn paren_group_with_space_opens_a_group() {
+        assert_eq!(token("(foo bar)"), expect(TokenKind::ParenOpen, "(", 1));
+    }
+
+    #[test]
+    fn unbalanced_close_paren_ends_text() {
+        assert_eq!(token("foo)"), expect(TokenKind::Text, "foo", 3));
+        assert_eq!(token(")foo"), expect(TokenKind::ParenClose, ")", 1));
+    }
+
+    #[test]
+    fn bare_or_is_operator_but_quoted_or_is_text() {
+        assert_eq!(token("or foo"), expect(TokenKind::Or, "or", 2));
+        assert_eq!(token("\"or\""), expect(TokenKind::Text, "or", 4));
+        assert_eq!(token("order"), expect(TokenKind::Text, "order", 5));
+    }
+
+    #[test]
+    fn quoted_string_keeps_spaces_and_unescapes() {
+        assert_eq!(token(r#""a b" c"#), expect(TokenKind::Text, "a b", 5));
+        assert_eq!(token(r#""a\"b""#), expect(TokenKind::Text, "a\"b", 6));
+        assert_eq!(token(r#""a\\b""#), expect(TokenKind::Text, "a\\b", 6));
+    }
+
+    #[test]
+    fn quoted_value_after_prefix_is_unquoted() {
+        assert_eq!(token(r#"f:"a b""#), expect(TokenKind::File, "a b", 7));
+    }
+
+    #[test]
+    fn backslash_escape_keeps_backslash_and_joins_space() {
+        assert_eq!(token(r"foo\ bar"), expect(TokenKind::Text, r"foo\ bar", 8));
+    }
+
+    #[test]
+    fn trailing_backslash_is_error() {
+        assert!(matches!(
+            Token::next(r"foo\"),
+            Err(ParseError::LoneBackslash)
+        ));
+    }
+
+    #[test]
+    fn unterminated_string_is_error() {
+        assert!(matches!(
+            Token::next(r#""abc"#),
+            Err(ParseError::UnterminatedString)
+        ));
+    }
+
+    #[test]
+    fn backslash_at_end_of_string_is_error() {
+        assert!(matches!(
+            Token::next(r#""abc\"#),
+            Err(ParseError::MissingEscapedChar)
+        ));
+    }
+
+    #[test]
+    fn strips_every_field_prefix() {
+        let cases = [
+            ("archived:yes", TokenKind::Archived, "yes"),
+            ("b:main", TokenKind::Branch, "main"),
+            ("branch:main", TokenKind::Branch, "main"),
+            ("c:x", TokenKind::Content, "x"),
+            ("case:no", TokenKind::Case, "no"),
+            ("content:x", TokenKind::Content, "x"),
+            ("f:x", TokenKind::File, "x"),
+            ("file:x", TokenKind::File, "x"),
+            ("fork:no", TokenKind::Fork, "no"),
+            ("public:yes", TokenKind::Public, "yes"),
+            ("r:x", TokenKind::Repo, "x"),
+            ("regex:x", TokenKind::Regex, "x"),
+            ("repo:x", TokenKind::Repo, "x"),
+            ("lang:go", TokenKind::Lang, "go"),
+            ("sym:x", TokenKind::Sym, "x"),
+            ("t:repo", TokenKind::Type, "repo"),
+            ("type:repo", TokenKind::Type, "repo"),
+            ("meta.k:v", TokenKind::Meta, "k:v"),
+        ];
+        for (input, kind, text) in cases {
+            assert_eq!(token(input), expect(kind, text, input.len()), "{input}");
+        }
+    }
+
+    #[test]
+    fn unknown_prefix_is_plain_text() {
+        assert_eq!(token("foo:bar"), expect(TokenKind::Text, "foo:bar", 7));
+    }
+
+    #[test]
+    fn multibyte_text_counts_bytes() {
+        assert_eq!(token("héllo wörld"), expect(TokenKind::Text, "héllo", 6));
+    }
+
+    #[test]
+    fn leading_syntax_skips_parens_and_dashes() {
+        assert_eq!(Token::leading_syntax("((-f:x"), LeadingSyntax::Query);
+        assert_eq!(Token::leading_syntax("foo"), LeadingSyntax::Text);
+        assert_eq!(Token::leading_syntax(""), LeadingSyntax::Text);
+    }
+
+    #[test]
+    fn string_literal_reports_bytes_consumed_with_quotes() {
+        assert_eq!(
+            Token::string_literal(r#""ab" rest"#).unwrap(),
+            ("ab".to_owned(), 4)
+        );
+        assert_eq!(Token::string_literal(r#""""#).unwrap(), (String::new(), 2));
+    }
+
+    #[test]
+    fn displays_token_as_kind_and_quoted_text() {
+        assert_eq!(
+            expect(TokenKind::File, "a\"b", 0).to_string(),
+            r#"File:"a\"b""#
+        );
+        assert_eq!(
+            expect(TokenKind::Lang, "go", 0).to_string(),
+            r#"Language:"go""#
+        );
+        assert_eq!(expect(TokenKind::Content, "x", 0).to_string(), r#":"x""#);
+    }
+
+    #[test]
+    fn displays_every_token_kind_name() {
+        let names = [
+            (TokenKind::Text, "Text"),
+            (TokenKind::File, "File"),
+            (TokenKind::Repo, "Repo"),
+            (TokenKind::Case, "Case"),
+            (TokenKind::Branch, "Branch"),
+            (TokenKind::ParenOpen, "ParenOpen"),
+            (TokenKind::ParenClose, "ParenClose"),
+            (TokenKind::Negate, "Negate"),
+            (TokenKind::Regex, "Regex"),
+            (TokenKind::Or, "Or"),
+            (TokenKind::Content, ""),
+            (TokenKind::Lang, "Language"),
+            (TokenKind::Sym, "Symbol"),
+            (TokenKind::Type, "Type"),
+            (TokenKind::Archived, "Archived"),
+            (TokenKind::Public, "Public"),
+            (TokenKind::Fork, "Fork"),
+            (TokenKind::Meta, "Meta"),
+        ];
+        for (kind, name) in names {
+            assert_eq!(kind.to_string(), name);
+        }
+    }
+}

@@ -105,3 +105,106 @@ impl fmt::Display for TreePath {
         fmt::Display::fmt(&self.0, f)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree_path(text: &str) -> TreePath {
+        TreePath::from(BString::from(text))
+    }
+
+    #[test]
+    fn joins_parent_and_child_with_slash() {
+        assert_eq!(tree_path("a").join(&tree_path("b")), tree_path("a/b"));
+    }
+
+    #[test]
+    fn join_with_empty_parent_is_the_cleaned_child() {
+        assert_eq!(tree_path("").join(&tree_path("b/./c")), tree_path("b/c"));
+    }
+
+    #[test]
+    fn join_with_empty_child_is_the_cleaned_parent() {
+        assert_eq!(tree_path("a//b/").join(&tree_path("")), tree_path("a/b"));
+    }
+
+    #[test]
+    fn join_of_two_empty_paths_is_empty() {
+        assert_eq!(tree_path("").join(&tree_path("")), TreePath::default());
+    }
+
+    #[test]
+    fn join_of_dot_paths_is_dot() {
+        assert_eq!(tree_path(".").join(&tree_path(".")), tree_path("."));
+    }
+
+    #[test]
+    fn join_collapses_repeated_slashes_and_dot_elements() {
+        assert_eq!(
+            tree_path("a//./b/").join(&tree_path("./c//")),
+            tree_path("a/b/c")
+        );
+    }
+
+    #[test]
+    fn join_resolves_parent_elements_lexically() {
+        assert_eq!(tree_path("a/b").join(&tree_path("../c")), tree_path("a/c"));
+        assert_eq!(tree_path("a/b").join(&tree_path("..")), tree_path("a"));
+    }
+
+    #[test]
+    fn join_keeps_parent_elements_that_climb_above_a_relative_root() {
+        assert_eq!(
+            tree_path("a").join(&tree_path("../../c")),
+            tree_path("../c")
+        );
+        assert_eq!(tree_path("..").join(&tree_path("..")), tree_path("../.."));
+    }
+
+    #[test]
+    fn join_resolving_to_nothing_is_dot() {
+        assert_eq!(tree_path("a").join(&tree_path("..")), tree_path("."));
+    }
+
+    #[test]
+    fn join_drops_parent_elements_above_an_absolute_root() {
+        assert_eq!(tree_path("/").join(&tree_path("..")), tree_path("/"));
+        assert_eq!(tree_path("/a").join(&tree_path("../../b")), tree_path("/b"));
+    }
+
+    #[test]
+    fn join_keeps_names_that_only_start_with_dots() {
+        assert_eq!(
+            tree_path(".git").join(&tree_path("..hidden/...")),
+            tree_path(".git/..hidden/...")
+        );
+    }
+
+    #[test]
+    fn join_keeps_non_utf8_bytes() {
+        let joined = TreePath::from(BString::from(b"\xffdir".as_slice()))
+            .join(&TreePath::from(BString::from(b"f\xfe".as_slice())));
+        assert_eq!(joined.as_bytes(), b"\xffdir/f\xfe");
+    }
+
+    #[test]
+    fn displays_the_raw_path() {
+        assert_eq!(tree_path("a/b.go").to_string(), "a/b.go");
+    }
+
+    #[test]
+    fn converts_to_sub_repo_path_lossily() {
+        let path = TreePath::from(BString::from(b"lib\xff".as_slice()));
+        assert_eq!(
+            zoekt_index::SubRepoPath::from(&path),
+            zoekt_index::SubRepoPath("lib\u{FFFD}".to_owned())
+        );
+    }
+
+    #[test]
+    fn converts_to_file_name_keeping_raw_bytes() {
+        let path = TreePath::from(BString::from(b"a/\xff.go".as_slice()));
+        assert_eq!(zoekt_index::FileName::from(&path).as_bytes(), b"a/\xff.go");
+    }
+}

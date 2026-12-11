@@ -30,3 +30,23 @@ impl InternTable {
         entries.into_iter().map(|(value, _)| value).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_strings_in_first_seen_order() {
+        let mut table = InternTable::default();
+        assert_eq!(table.intern("func"), 0);
+        assert_eq!(table.intern("class"), 1);
+        assert_eq!(table.intern("func"), 0);
+        assert_eq!(table.intern(""), 2);
+        assert_eq!(table.in_id_order(), ["func", "class", ""]);
+    }
+
+    #[test]
+    fn empty_table_lists_nothing() {
+        assert!(InternTable::default().in_id_order().is_empty());
+    }
+}

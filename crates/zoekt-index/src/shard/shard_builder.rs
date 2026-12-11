@@ -370,3 +370,436 @@ impl ShardBuilder {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::document::{Document, DocumentSymbol, SkipReason};
+    use crate::file_match::Symbol;
+    use crate::go_vec::GoVec;
+    use crate::position::ByteOffset;
+    use crate::repository::{
+        CommitId, FileUrlTemplate, RepoName, RepositoryBranch, SkippedFileCount,
+    };
+
+    fn repository(branches: &[&str]) -> Repository {
+        Repository {
+            name: RepoName("repo".to_owned()),
+            branches: branches
+                .iter()
+                .map(|name| RepositoryBranch {
+                    name: BranchName((*name).to_owned()),
+                    version: CommitId("c0ffee".to_owned()),
+                })
+                .collect::<GoVec<_>>(),
+            ..Repository::default()
+        }
+    }
+
+    fn builder(repository: Repository) -> ShardBuilder {
+        ShardBuilder::new(repository, Timestamp::default(), ShardId("id".to_owned()))
+            .expect("valid repository")
+    }
+
+    fn document(name: &str, content: DocumentContent, branches: &[&str]) -> Document {
+        Document {
+            name: FileName::from(name.as_bytes().to_vec()),
+            sub_repo_path: SubRepoPath::default(),
+            branches: branches
+                .iter()
+                .map(|branch| BranchName((*branch).to_owned()))
+                .collect(),
+            content,
+        }
+    }
+
+    fn symbol(start: u32, end: u32, kind: &str, parent: &str) -> DocumentSymbol {
+        DocumentSymbol {
+            section: ByteSection {
+                start: ByteOffset(start),
+                end: ByteOffset(end),
+            },
+            symbol: Symbol {
+                sym: String::new(),
+                kind: kind.to_owned(),
+                parent: parent.to_owned(),
+                parent_kind: String::new(),
+            },
+        }
+    }
+
+    fn classified(document: Document, symbols: Vec<DocumentSymbol>) -> ShardDocument {
+        let mut classified = ShardDocument::classify(document, Indexability::Indexable);
+        classified.symbols = symbols;
+        classified
+    }
+
+    #[test]
+    fn rejects_more_than_64_branches() {
+        let names: Vec<String> = (0..65).map(|index| format!("b{index}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert!(matches!(
+            ShardBuilder::new(repository(&names), Timestamp::default(), ShardId::default()),
+            Err(ShardBuildError::TooManyBranches)
+        ));
+    }
+
+    #[test]
+    fn rejects_invalid_url_templates() {
+        let repository = Repository {
+            file_url_template: FileUrlTemplate("{{".to_owned()),
+            ..repository(&["main"])
+        };
+        assert!(matches!(
+            ShardBuilder::new(repository, Timestamp::default(), ShardId::default()),
+            Err(ShardBuildError::Template(_))
+        ));
+    }
+
+    #[test]
+    fn drops_the_root_sub_repository_and_skipped_counts() {
+        let mut repo = repository(&["main"]);
+        repo.sub_repo_map
+            .insert(SubRepoPath(String::new()), Repository::default());
+        repo.sub_repo_map
+            .insert(SubRepoPath("vendor/lib".to_owned()), Repository::default());
+        repo.skipped_files.binary = SkippedFileCount {
+            total: 3,
+            default_branch: 1,
+        };
+        let shard = builder(repo);
+        assert_eq!(
+            shard.repository.sub_repo_map.keys().collect::<Vec<_>>(),
+            [&SubRepoPath("vendor/lib".to_owned())]
+        );
+        assert_eq!(shard.repository.skipped_files, SkippedFiles::default());
+        assert_eq!(
+            shard
+                .sub_repo_indices
+                .get(&SubRepoPath("vendor/lib".to_owned())),
+            Some(&SubRepoIndex(1))
+        );
+    }
+
+    #[test]
+    fn records_documents_and_their_branches() {
+        let mut shard = builder(repository(&["main", "dev"]));
+        shard
+            .add(classified(
+                document(
+                    "a.go",
+                    DocumentContent::Bytes(b"package a\n".to_vec()),
+                    &["main", "dev"],
+                ),
+                Vec::new(),
+            ))
+            .expect("adds");
+        shard
+            .add(classified(
+                document(
+                    "b.go",
+                    DocumentContent::Bytes(b"package b\n".to_vec()),
+                    &["dev"],
+                ),
+                Vec::new(),
+            ))
+            .expect("adds");
+        assert_eq!(shard.num_files(), 2);
+        assert_eq!(shard.branch_masks, [BranchMask(0b11), BranchMask(0b10)]);
+        assert_eq!(shard.content_size(), 20 + 8);
+        assert_eq!(shard.sub_repos, [SubRepoIndex(0), SubRepoIndex(0)]);
+        assert_eq!(shard.file_end_symbol, [0, 0, 0]);
+        assert_eq!(shard.language_map.len(), 1);
+        assert_eq!(shard.languages, [LanguageCode(0), LanguageCode(0)]);
+    }
+
+    #[test]
+    fn checksums_content_with_crc64_iso() {
+        let mut shard = builder(repository(&["main"]));
+        shard
+            .add(classified(
+                document(
+                    "n.txt",
+                    DocumentContent::Bytes(b"123456789".to_vec()),
+                    &["main"],
+                ),
+                Vec::new(),
+            ))
+            .expect("adds");
+        assert_eq!(
+            shard.checksums,
+            [Checksum([0xB9, 0x09, 0x56, 0xC7, 0x75, 0xA4, 0x10, 0x01])]
+        );
+    }
+
+    #[test]
+    fn replaces_skipped_content_with_a_marker_and_counts_it() {
+        let mut shard = builder(repository(&["main", "dev"]));
+        let skipped = ShardDocument::classify(
+            document(
+                "logo.png",
+                DocumentContent::Bytes(b"\0PNG".to_vec()),
+                &["main"],
+            ),
+            Indexability::Skipped(SkipReason::Binary),
+        );
+        shard.add(skipped).expect("adds");
+        let skipped = ShardDocument::classify(
+            document(
+                "big.txt",
+                DocumentContent::Skipped(SkipReason::TooLarge),
+                &["dev"],
+            ),
+            Indexability::Indexable,
+        );
+        shard.add(skipped).expect("adds");
+        assert_eq!(
+            shard.contents,
+            [
+                b"NOT-INDEXED: contains binary content".to_vec(),
+                b"NOT-INDEXED: exceeds the maximum size limit".to_vec(),
+            ]
+        );
+        assert_eq!(
+            shard.repository.skipped_files.binary,
+            SkippedFileCount {
+                total: 1,
+                default_branch: 1
+            }
+        );
+        assert_eq!(
+            shard.repository.skipped_files.too_large,
+            SkippedFileCount {
+                total: 1,
+                default_branch: 0
+            }
+        );
+        assert_eq!(
+            shard.categories,
+            [FileCategory::Binary, FileCategory::Default]
+        );
+    }
+
+    #[test]
+    fn sorts_and_interns_symbols() {
+        let mut shard = builder(repository(&["main"]));
+        let content = b"fn a() {}\nfn b() {}\n".to_vec();
+        shard
+            .add(classified(
+                document("x.rs", DocumentContent::Bytes(content), &["main"]),
+                vec![
+                    symbol(13, 14, "function", "Outer"),
+                    symbol(3, 4, "function", ""),
+                ],
+            ))
+            .expect("adds");
+        assert_eq!(
+            shard.doc_sections,
+            [vec![
+                ByteSection {
+                    start: ByteOffset(3),
+                    end: ByteOffset(4)
+                },
+                ByteSection {
+                    start: ByteOffset(13),
+                    end: ByteOffset(14)
+                },
+            ]]
+        );
+        assert_eq!(shard.symbol_kinds.in_id_order(), ["function", ""]);
+        assert_eq!(shard.symbol_names.in_id_order(), ["", "Outer"]);
+        assert_eq!(shard.symbol_metadata, [0, 0, 0, 1, 0, 0, 1, 1]);
+        assert_eq!(shard.file_end_symbol, [0, 2]);
+        assert_eq!(
+            shard.rune_doc_sections,
+            [
+                RuneSection {
+                    start: crate::corpus::RuneOffset(3),
+                    end: crate::corpus::RuneOffset(4)
+                },
+                RuneSection {
+                    start: crate::corpus::RuneOffset(13),
+                    end: crate::corpus::RuneOffset(14)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn skipped_documents_drop_their_symbols() {
+        let mut shard = builder(repository(&["main"]));
+        let mut skipped = ShardDocument::classify(
+            document(
+                "x.bin",
+                DocumentContent::Skipped(SkipReason::Binary),
+                &["main"],
+            ),
+            Indexability::Indexable,
+        );
+        skipped.symbols = vec![symbol(0, 3, "function", "")];
+        shard.add(skipped).expect("adds");
+        assert_eq!(shard.doc_sections, [Vec::new()]);
+        assert!(shard.symbol_metadata.is_empty());
+    }
+
+    #[test]
+    fn rejects_overlapping_symbols() {
+        let mut shard = builder(repository(&["main"]));
+        let result = shard.add(classified(
+            document(
+                "x.rs",
+                DocumentContent::Bytes(b"abcdef".to_vec()),
+                &["main"],
+            ),
+            vec![symbol(0, 3, "f", ""), symbol(2, 4, "f", "")],
+        ));
+        assert!(matches!(result, Err(ShardBuildError::SectionsOverlap)));
+    }
+
+    #[test]
+    fn rejects_symbols_past_the_content() {
+        let mut shard = builder(repository(&["main"]));
+        let result = shard.add(classified(
+            document("x.rs", DocumentContent::Bytes(b"abc".to_vec()), &["main"]),
+            vec![symbol(1, 4, "f", "")],
+        ));
+        assert!(matches!(result, Err(ShardBuildError::SectionPastEnd)));
+    }
+
+    #[test]
+    fn rejects_unknown_branches() {
+        let mut shard = builder(repository(&["main"]));
+        let result = shard.add(classified(
+            document("x.rs", DocumentContent::Bytes(b"abc".to_vec()), &["dev"]),
+            Vec::new(),
+        ));
+        let Err(error) = result else {
+            panic!("unknown branch accepted");
+        };
+        assert_eq!(error.to_string(), "unknown branch \"dev\"");
+    }
+
+    #[test]
+    fn rejects_absolute_files_under_a_relative_sub_repository() {
+        let mut shard = builder(repository(&["main"]));
+        let mut doc = document("/x.go", DocumentContent::Bytes(b"abc".to_vec()), &["main"]);
+        doc.sub_repo_path = SubRepoPath("sub".to_owned());
+        let Err(error) = shard.add(classified(doc, Vec::new())) else {
+            panic!("file outside its sub-repository accepted");
+        };
+        assert_eq!(
+            error.to_string(),
+            "path /x.go is not under subrepo path \"sub\""
+        );
+    }
+
+    #[test]
+    fn rejects_a_sub_repository_path_that_leaves_names_unchanged() {
+        let mut shard = builder(repository(&["main"]));
+        let mut doc = document("x.go", DocumentContent::Bytes(b"abc".to_vec()), &["main"]);
+        doc.sub_repo_path = SubRepoPath("./".to_owned());
+        assert!(matches!(
+            shard.add(classified(doc, Vec::new())),
+            Err(ShardBuildError::NotInSubRepo { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_unknown_sub_repositories() {
+        let mut shard = builder(repository(&["main"]));
+        let mut doc = document(
+            "sub/x.go",
+            DocumentContent::Bytes(b"abc".to_vec()),
+            &["main"],
+        );
+        doc.sub_repo_path = SubRepoPath("sub".to_owned());
+        let Err(error) = shard.add(classified(doc, Vec::new())) else {
+            panic!("unknown sub-repository accepted");
+        };
+        assert_eq!(error.to_string(), "unknown subrepo path \"sub\"");
+    }
+
+    #[test]
+    fn indexes_files_of_known_sub_repositories() {
+        let mut repo = repository(&["main"]);
+        repo.sub_repo_map
+            .insert(SubRepoPath("sub".to_owned()), Repository::default());
+        let mut shard = builder(repo);
+        let mut doc = document(
+            "sub/x.go",
+            DocumentContent::Bytes(b"abc".to_vec()),
+            &["main"],
+        );
+        doc.sub_repo_path = SubRepoPath("sub".to_owned());
+        shard.add(classified(doc, Vec::new())).expect("adds");
+        assert_eq!(shard.sub_repos, [SubRepoIndex(1)]);
+    }
+
+    #[test]
+    fn cleans_paths_like_go() {
+        let cases: [(&str, &str); 12] = [
+            ("", "."),
+            (".", "."),
+            ("a/b/../c", "a/c"),
+            ("a//b/./", "a/b"),
+            ("a/..", "."),
+            ("../../a", "../../a"),
+            ("a/../../b", "../b"),
+            ("/../a", "/a"),
+            ("/", "/"),
+            ("//a//", "/a"),
+            ("./a/./b/", "a/b"),
+            ("abc/def/../../..", ".."),
+        ];
+        for (path, cleaned) in cases {
+            assert_eq!(
+                String::from_utf8(ShardBuilder::clean(path.as_bytes())).expect("utf8"),
+                cleaned,
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn relates_paths_like_go() {
+        let relative = |base: &str, target: &str| match ShardBuilder::relative(
+            base.as_bytes(),
+            target.as_bytes(),
+        ) {
+            RelativePath::Relative(path) => String::from_utf8(path).expect("utf8"),
+            RelativePath::Unrelated => "<unrelated>".to_owned(),
+        };
+        assert_eq!(relative("sub", "sub/x.go"), "x.go");
+        assert_eq!(relative("sub", "sub"), ".");
+        assert_eq!(relative("a/b", "a/c/d"), "../c/d");
+        assert_eq!(relative("a/b/c", "a"), "../..");
+        assert_eq!(relative(".", "x"), "x");
+        assert_eq!(relative("/a", "b"), "<unrelated>");
+        assert_eq!(relative("../x", "y"), "<unrelated>");
+    }
+
+    #[test]
+    fn displays_build_errors() {
+        assert_eq!(
+            ShardBuildError::TooManyBranches.to_string(),
+            "too many branches"
+        );
+        assert_eq!(
+            ShardBuildError::SectionsOverlap.to_string(),
+            "sections overlap"
+        );
+        assert_eq!(
+            ShardBuildError::SectionPastEnd.to_string(),
+            "section goes past end of content"
+        );
+        assert_eq!(
+            ShardBuildError::NoRuneForSection(5).to_string(),
+            "section boundary at byte 5 is not on a character boundary"
+        );
+        assert_eq!(
+            ShardBuildError::TooManyLanguages.to_string(),
+            "too many languages"
+        );
+    }
+}

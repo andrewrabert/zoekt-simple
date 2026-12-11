@@ -256,3 +256,122 @@ impl ServerArgs {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn run_with(yaml: &str) -> (tempfile::TempDir, ServerError) {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("config.yaml");
+        let data = temp.path().join("data");
+        std::fs::write(&config, format!("data_dir: {}\n{yaml}", data.display())).unwrap();
+        let args = ServerArgs {
+            config: Some(config),
+            listen: None,
+        };
+        let err = args.run().await.unwrap_err();
+        (temp, err)
+    }
+
+    #[tokio::test]
+    async fn a_config_path_is_required() {
+        for config in [None, Some(PathBuf::new())] {
+            let err = ServerArgs {
+                config,
+                listen: None,
+            }
+            .run()
+            .await
+            .unwrap_err();
+            assert!(matches!(err, ServerError::MissingConfig), "{err:?}");
+            assert_eq!(
+                err.to_string(),
+                "-config <path> or ZOEKT_CONFIG is required"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_config_fails_to_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let err = ServerArgs {
+            config: Some(temp.path().join("missing.yaml")),
+            listen: None,
+        }
+        .run()
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ServerError::Config(crate::config::ConfigError::Read { .. })
+            ),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "load config");
+    }
+
+    #[tokio::test]
+    async fn malformed_yaml_fails_to_load() {
+        let (_temp, err) = run_with("indexes: [unclosed\n").await;
+        assert!(
+            matches!(
+                err,
+                ServerError::Config(crate::config::ConfigError::Parse { .. })
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_global_instructions_file_is_an_error() {
+        let (_temp, err) =
+            run_with("instructions_file: /nonexistent/zoekt-instructions.md\n").await;
+        assert!(matches!(err, ServerError::GlobalInstructions(_)), "{err:?}");
+        assert_eq!(err.to_string(), "load global instructions");
+    }
+
+    #[tokio::test]
+    async fn the_default_index_must_be_configured() {
+        let (temp, err) = run_with("default_index: main\nindexes:\n  other: {}\n").await;
+        assert!(matches!(err, ServerError::DefaultIndex(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "default_index \"main\" not found in indexes"
+        );
+        assert!(!temp.path().join("data/index").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_invalid_include_pattern_names_its_index() {
+        let (temp, err) =
+            run_with("indexes:\n  default:\n    include:\n      - repo: \"(\"\n").await;
+        assert!(
+            matches!(&err, ServerError::Target { index, .. } if index.as_str() == "default"),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "compile target for index \"default\"");
+        // The index directory was created before the target was compiled.
+        assert!(temp.path().join("data/index/default").is_dir());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_missing_index_instructions_file_names_its_index() {
+        let (_temp, err) =
+            run_with("indexes:\n  default:\n    instructions_file: /nonexistent/zoekt-index.md\n")
+                .await;
+        assert!(
+            matches!(&err, ServerError::IndexInstructions { index, .. } if index.as_str() == "default"),
+            "{err:?}"
+        );
+        assert_eq!(err.to_string(), "load instructions for index \"default\"");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_out_of_range_cpu_fraction_stops_startup() {
+        let (_temp, err) = run_with("cpu_fraction: 2\n").await;
+        assert!(matches!(err, ServerError::Settings(_)), "{err:?}");
+        assert_eq!(err.to_string(), "invalid cpu_fraction 2");
+    }
+}

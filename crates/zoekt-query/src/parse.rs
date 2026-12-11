@@ -326,3 +326,373 @@ impl FromStr for Q {
         Ok(Q::parse_operators(list)?.strip_case_scopes().simplify())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regex::ErrorCode;
+
+    fn parsed(query: &str) -> String {
+        match query.parse::<Q>() {
+            Ok(q) => q.to_string(),
+            Err(err) => panic!("{query:?} failed: {err}"),
+        }
+    }
+
+    fn error(query: &str) -> ParseError {
+        match query.parse::<Q>() {
+            Ok(q) => panic!("{query:?} parsed as {q}"),
+            Err(err) => err,
+        }
+    }
+
+    #[test]
+    fn parses_word_as_case_insensitive_substring() {
+        assert_eq!(parsed("foo"), r#"substr:"foo""#);
+    }
+
+    #[test]
+    fn parses_space_separated_words_as_and() {
+        assert_eq!(parsed("foo bar"), r#"(and substr:"foo" substr:"bar")"#);
+        assert_eq!(parsed("foo\tbar"), r#"(and substr:"foo" substr:"bar")"#);
+    }
+
+    #[test]
+    fn parses_quoted_phrase_as_substring() {
+        assert_eq!(parsed(r#""foo bar""#), r#"substr:"foo bar""#);
+    }
+
+    #[test]
+    fn parses_escaped_space_as_part_of_substring() {
+        assert_eq!(parsed(r"foo\ bar"), r#"substr:"foo bar""#);
+    }
+
+    #[test]
+    fn parses_or_operator() {
+        assert_eq!(parsed("foo or bar"), r#"(or substr:"foo" substr:"bar")"#);
+    }
+
+    #[test]
+    fn and_binds_tighter_than_or() {
+        assert_eq!(
+            parsed("a b or c d"),
+            r#"(or (and substr:"a" substr:"b") (and substr:"c" substr:"d"))"#
+        );
+    }
+
+    #[test]
+    fn parses_parenthesized_groups() {
+        assert_eq!(
+            parsed("(foo or bar) baz"),
+            r#"(and (or substr:"foo" substr:"bar") substr:"baz")"#
+        );
+        assert_eq!(parsed("(x)"), r#"substr:"x""#);
+        assert_eq!(parsed("(f:x y)"), r#"(and file_substr:"x" substr:"y")"#);
+    }
+
+    #[test]
+    fn parses_negation() {
+        assert_eq!(parsed("-foo"), r#"(not substr:"foo")"#);
+        assert_eq!(
+            parsed("foo -bar"),
+            r#"(and substr:"foo" (not substr:"bar"))"#
+        );
+        assert_eq!(
+            parsed("-(foo bar)"),
+            r#"(not (and substr:"foo" substr:"bar"))"#
+        );
+    }
+
+    #[test]
+    fn empty_query_matches_everything() {
+        assert_eq!(parsed(""), "TRUE");
+        assert_eq!(parsed("  \t "), "TRUE");
+    }
+
+    #[test]
+    fn uppercase_makes_atom_case_sensitive_by_default() {
+        assert_eq!(parsed("Foo"), r#"case_substr:"Foo""#);
+        assert_eq!(parsed("sym:Foo"), r#"sym:case_substr:"Foo""#);
+    }
+
+    #[test]
+    fn case_directive_applies_to_its_list() {
+        assert_eq!(parsed("case:yes foo"), r#"case_substr:"foo""#);
+        assert_eq!(parsed("case:no Foo"), r#"substr:"Foo""#);
+        assert_eq!(parsed("case:auto Foo"), r#"case_substr:"Foo""#);
+        assert_eq!(
+            parsed("case:yes (Foo or Bar)"),
+            r#"(or case_substr:"Foo" case_substr:"Bar")"#
+        );
+    }
+
+    #[test]
+    fn case_directive_inside_group_does_not_leak_out() {
+        assert_eq!(
+            parsed("(case:yes Foo) bar"),
+            r#"(and case_substr:"Foo" substr:"bar")"#
+        );
+        assert_eq!(parsed("-(case:yes x)"), r#"(not case_substr:"x")"#);
+    }
+
+    #[test]
+    fn outer_case_directive_does_not_override_inner_one() {
+        assert_eq!(
+            parsed("case:no Bar (case:yes foo)"),
+            r#"(and substr:"Bar" case_substr:"foo")"#
+        );
+    }
+
+    #[test]
+    fn parses_file_and_content_scopes() {
+        assert_eq!(parsed("f:foo"), r#"file_substr:"foo""#);
+        assert_eq!(parsed("file:foo"), r#"file_substr:"foo""#);
+        assert_eq!(parsed("c:bar"), r#"content_substr:"bar""#);
+        assert_eq!(parsed("content:bar"), r#"content_substr:"bar""#);
+    }
+
+    #[test]
+    fn parses_regex_atoms() {
+        assert_eq!(parsed("regex:foo"), r#"substr:"foo""#);
+        assert_eq!(parsed("(foo)bar"), r#"substr:"foobar""#);
+        assert_eq!(parsed("a|b"), r#"regex:"[ab]""#);
+        assert_eq!(parsed("x{2,3}"), r#"regex:"x{2,3}""#);
+        assert_eq!(parsed("c:a+"), r#"regex:"a+""#);
+        assert_eq!(parsed("f:a+"), r#"file_regex:"a+""#);
+    }
+
+    #[test]
+    fn empty_text_atoms_match_everything() {
+        assert_eq!(parsed("regex:"), "TRUE");
+        assert_eq!(parsed("f:"), "TRUE");
+        assert_eq!(parsed("b:"), "TRUE");
+    }
+
+    #[test]
+    fn parses_repo_and_branch_filters() {
+        assert_eq!(parsed("r:zoekt"), "repo:zoekt");
+        assert_eq!(parsed(r"repo:^github\.com/"), r"repo:^github\.com/");
+        assert_eq!(parsed("b:main"), r#"branch:"main""#);
+        assert_eq!(parsed("branch:main"), r#"branch:"main""#);
+        assert_eq!(parsed("repo:a repo:b"), "(and repo:a repo:b)");
+    }
+
+    #[test]
+    fn rejects_invalid_repo_regex() {
+        assert!(
+            matches!(error("repo:("), ParseError::Regexp(ref e) if e.code() == ErrorCode::MissingParen)
+        );
+    }
+
+    #[test]
+    fn parses_language_filter() {
+        assert_eq!(parsed("lang:go"), "lang:Go");
+    }
+
+    #[test]
+    fn unknown_language_matches_nothing() {
+        assert_eq!(parsed("lang:nosuchlang"), "FALSE");
+        assert_eq!(parsed("foo lang:nosuchlang"), "FALSE");
+    }
+
+    #[test]
+    fn parses_symbol_atom() {
+        assert_eq!(parsed("sym:foo"), r#"sym:substr:"foo""#);
+    }
+
+    #[test]
+    fn rejects_empty_symbol() {
+        assert!(matches!(error("sym:"), ParseError::EmptySymbol));
+    }
+
+    #[test]
+    fn parses_raw_config_flags() {
+        assert_eq!(parsed("archived:yes"), "rawConfig:RcOnlyArchived");
+        assert_eq!(parsed("archived:no"), "rawConfig:RcNoArchived");
+        assert_eq!(parsed("fork:yes"), "rawConfig:RcOnlyForks");
+        assert_eq!(parsed("fork:no"), "rawConfig:RcNoForks");
+        assert_eq!(parsed("public:yes"), "rawConfig:RcOnlyPublic");
+        assert_eq!(parsed("public:no"), "rawConfig:RcOnlyPrivate");
+    }
+
+    #[test]
+    fn rejects_unknown_raw_config_arguments() {
+        assert!(
+            matches!(error("archived:maybe"), ParseError::UnknownArchived { ref arg } if arg == "maybe")
+        );
+        assert!(matches!(error("fork:x"), ParseError::UnknownFork { ref arg } if arg == "x"));
+        assert!(
+            matches!(error("public:"), ParseError::UnknownPublic { ref arg } if arg.is_empty())
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_case_argument() {
+        assert!(matches!(error("case:x foo"), ParseError::UnknownCase { ref arg } if arg == "x"));
+    }
+
+    #[test]
+    fn type_directive_wraps_its_list() {
+        assert_eq!(parsed("type:repo foo"), r#"(type:repo substr:"foo")"#);
+        assert_eq!(parsed("type:file foo"), r#"(type:filename substr:"foo")"#);
+        assert_eq!(
+            parsed("t:filematch foo"),
+            r#"(type:filematch substr:"foo")"#
+        );
+        assert_eq!(
+            parsed("(type:repo foo) bar"),
+            r#"(and (type:repo substr:"foo") substr:"bar")"#
+        );
+    }
+
+    #[test]
+    fn multiple_type_directives_pick_the_smallest_type() {
+        assert_eq!(
+            parsed("type:repo type:file foo"),
+            r#"(type:filename substr:"foo")"#
+        );
+    }
+
+    #[test]
+    fn type_directive_over_constant_list_folds_to_constant() {
+        assert_eq!(parsed("type:repo"), "TRUE");
+    }
+
+    #[test]
+    fn rejects_unknown_type() {
+        assert!(
+            matches!(error("type:bogus foo"), ParseError::UnknownType { ref arg } if arg == "bogus")
+        );
+    }
+
+    #[test]
+    fn parses_meta_filter() {
+        assert_eq!(parsed("meta.owner:alice"), "meta.owner:alice");
+        assert_eq!(parsed("meta.k:a:b"), "meta.k:a:b");
+    }
+
+    #[test]
+    fn rejects_meta_without_value() {
+        assert!(
+            matches!(error("meta.owner"), ParseError::InvalidMetaSyntax { ref text } if text == "owner")
+        );
+    }
+
+    #[test]
+    fn rejects_meta_with_invalid_regex() {
+        let err = error("meta.x:(");
+        assert!(
+            matches!(err, ParseError::InvalidMetaRegexp(ref e) if e.code() == ErrorCode::MissingParen)
+        );
+        assert_eq!(err.to_string(), "invalid regular expression in meta value");
+    }
+
+    #[test]
+    fn rejects_dangling_or() {
+        for query in ["or", "foo or", "or foo", "foo or or bar", "(foo or) bar"] {
+            assert!(
+                matches!(error(query), ParseError::MissingOrOperand),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_negation_without_argument() {
+        assert!(matches!(error("-"), ParseError::NegationWithoutArgument));
+        assert!(matches!(
+            error("foo -"),
+            ParseError::NegationWithoutArgument
+        ));
+    }
+
+    #[test]
+    fn rejects_negated_directives() {
+        assert!(
+            matches!(error("-case:yes"), ParseError::NegatedDirective { ref text } if text == "case:yes")
+        );
+        assert!(
+            matches!(error("-type:repo foo"), ParseError::NegatedDirective { ref text } if text == "type:repo")
+        );
+    }
+
+    #[test]
+    fn rejects_unclosed_group() {
+        let err = error("(foo bar");
+        assert!(matches!(
+            err,
+            ParseError::MissingCloseParen {
+                found: GotToken::EndOfInput
+            }
+        ));
+        assert_eq!(
+            err.to_string(),
+            "missing closing parenthesis, found end of input"
+        );
+    }
+
+    #[test]
+    fn rejects_trailing_close_paren() {
+        let err = error("foo)");
+        assert!(matches!(err, ParseError::ExtraTokens { ref rest } if rest == ")"));
+        assert_eq!(err.to_string(), r#"unexpected trailing input ")""#);
+    }
+
+    #[test]
+    fn rejects_empty_quoted_string_as_trailing_input() {
+        assert!(matches!(error(r#""""#), ParseError::ExtraTokens { ref rest } if rest == r#""""#));
+    }
+
+    #[test]
+    fn rejects_invalid_regex_atom() {
+        let err = error("foo(");
+        assert!(matches!(err, ParseError::Regexp(ref e) if e.code() == ErrorCode::MissingParen));
+        assert_eq!(err.to_string(), r#"invalid regular expression "foo(""#);
+        assert!(
+            matches!(error("*"), ParseError::Regexp(ref e) if e.code() == ErrorCode::MissingRepeatArgument)
+        );
+    }
+
+    #[test]
+    fn unbalanced_paren_inside_word_is_regex_error() {
+        assert!(
+            matches!(error("x(y z)"), ParseError::Regexp(ref e) if e.code() == ErrorCode::MissingParen)
+        );
+    }
+
+    #[test]
+    fn propagates_tokenizer_errors() {
+        assert!(matches!(error("foo \\"), ParseError::LoneBackslash));
+        assert!(matches!(error(r#""abc"#), ParseError::UnterminatedString));
+        assert!(matches!(error(r#""a\"#), ParseError::MissingEscapedChar));
+    }
+
+    #[test]
+    fn displays_got_token() {
+        assert_eq!(GotToken::Token("x".to_owned()).to_string(), "token x");
+        assert_eq!(GotToken::EndOfInput.to_string(), "end of input");
+    }
+
+    #[test]
+    fn parse_operators_without_or_wraps_single_and() {
+        let q = Q::parse_operators(vec![Q::Const(Const::MatchAll)]).unwrap();
+        assert_eq!(q.to_string(), "(or (and TRUE))");
+    }
+
+    #[test]
+    fn parse_list_reports_bytes_consumed_up_to_close_paren() {
+        let (list, consumed) = Q::parse_list("a b) c").unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(consumed, 3);
+    }
+
+    #[test]
+    fn strip_case_scopes_unwraps_nested_scopes() {
+        let q = Q::Not(Box::new(Q::CaseScope(Box::new(Q::CaseScope(Box::new(
+            Q::Const(Const::MatchAll),
+        ))))));
+        assert!(
+            matches!(q.strip_case_scopes(), Q::Not(child) if matches!(*child, Q::Const(Const::MatchAll)))
+        );
+    }
+}

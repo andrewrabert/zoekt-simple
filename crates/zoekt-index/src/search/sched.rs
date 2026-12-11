@@ -221,3 +221,211 @@ impl Process<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::NanoDuration;
+
+    fn capacity(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).unwrap()
+    }
+
+    /// An admission deadline that only a full queue reaches.
+    fn soon() -> Deadline {
+        Deadline::At(Instant::now() + Duration::from_millis(30))
+    }
+
+    #[test]
+    fn semaphore_grants_up_to_capacity_then_sheds_at_admission_deadline() {
+        let semaphore = Semaphore::new(capacity(2));
+        let ctx = SearchContext::background();
+        let _first = semaphore.acquire(&ctx, Deadline::Unbounded).unwrap();
+        let _second = semaphore.acquire(&ctx, Deadline::Unbounded).unwrap();
+        assert!(matches!(
+            semaphore.acquire(&ctx, soon()),
+            Err(SearchError::Overloaded)
+        ));
+    }
+
+    #[test]
+    fn dropping_a_permit_frees_its_slot() {
+        let semaphore = Semaphore::new(capacity(1));
+        let ctx = SearchContext::background();
+        drop(semaphore.acquire(&ctx, Deadline::Unbounded).unwrap());
+        assert!(semaphore.acquire(&ctx, soon()).is_ok());
+    }
+
+    #[test]
+    fn passed_admission_deadline_sheds_even_with_a_free_slot() {
+        let semaphore = Semaphore::new(capacity(1));
+        let ctx = SearchContext::background();
+        assert!(matches!(
+            semaphore.acquire(&ctx, Deadline::At(Instant::now())),
+            Err(SearchError::Overloaded)
+        ));
+    }
+
+    #[test]
+    fn done_context_wins_over_a_free_slot() {
+        let semaphore = Semaphore::new(capacity(1));
+        let ctx = SearchContext::background().with_cancel();
+        ctx.cancel();
+        assert!(matches!(
+            semaphore.acquire(&ctx, Deadline::Unbounded),
+            Err(SearchError::Context(ContextError::Canceled))
+        ));
+    }
+
+    #[test]
+    fn waiting_acquire_fails_when_context_deadline_passes() {
+        let semaphore = Semaphore::new(capacity(1));
+        let _held = semaphore
+            .acquire(&SearchContext::background(), Deadline::Unbounded)
+            .unwrap();
+        let ctx = SearchContext::background().with_timeout(NanoDuration(20_000_000));
+        assert!(matches!(
+            semaphore.acquire(&ctx, Deadline::Unbounded),
+            Err(SearchError::Context(ContextError::DeadlineExceeded))
+        ));
+    }
+
+    #[test]
+    fn waiting_acquire_wakes_when_a_permit_is_released() {
+        let semaphore = Semaphore::new(capacity(1));
+        let held = semaphore
+            .acquire(&SearchContext::background(), Deadline::Unbounded)
+            .unwrap();
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                semaphore
+                    .acquire(&SearchContext::background(), Deadline::Unbounded)
+                    .map(drop)
+                    .is_ok()
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            drop(held);
+            assert!(waiter.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn batch_capacity_is_a_quarter_of_interactive_with_at_least_one() {
+        let ctx = SearchContext::background();
+        let scheduler = Scheduler::new(capacity(8));
+        let _a = scheduler.batch.acquire(&ctx, Deadline::Unbounded).unwrap();
+        let _b = scheduler.batch.acquire(&ctx, Deadline::Unbounded).unwrap();
+        assert!(matches!(
+            scheduler.batch.acquire(&ctx, soon()),
+            Err(SearchError::Overloaded)
+        ));
+
+        let small = Scheduler::new(capacity(1));
+        let _only = small.batch.acquire(&ctx, Deadline::Unbounded).unwrap();
+        assert!(small.batch.acquire(&ctx, soon()).is_err());
+    }
+
+    #[test]
+    fn batch_searches_do_not_take_interactive_capacity() {
+        let ctx = SearchContext::background();
+        let scheduler = Scheduler::new(capacity(1));
+        let _batch = scheduler
+            .acquire(&ctx, SchedulingClass::Batch, Admission::Wait)
+            .unwrap();
+        let interactive = scheduler.acquire(&ctx, SchedulingClass::Interactive, Admission::Wait);
+        assert!(interactive.is_ok());
+    }
+
+    #[test]
+    fn shed_admission_gives_up_after_half_the_remaining_time() {
+        let scheduler = Scheduler::new(capacity(1));
+        let background = SearchContext::background();
+        let _busy = scheduler
+            .acquire(&background, SchedulingClass::Interactive, Admission::Wait)
+            .unwrap();
+        let ctx = background.with_timeout(NanoDuration(200_000_000));
+        let start = Instant::now();
+        let shed = scheduler.acquire(&ctx, SchedulingClass::Interactive, Admission::Shed);
+        assert!(matches!(shed, Err(SearchError::Overloaded)));
+        assert!(start.elapsed() < Duration::from_millis(190));
+        assert_eq!(ctx.check(), Ok(()));
+    }
+
+    #[test]
+    fn health_checks_bypass_full_queues_one_at_a_time() {
+        let scheduler = Scheduler::new(capacity(1));
+        let ctx = SearchContext::background();
+        let _busy = scheduler
+            .acquire(&ctx, SchedulingClass::Interactive, Admission::Wait)
+            .unwrap();
+        let _check = scheduler
+            .acquire(&ctx, SchedulingClass::Interactive, Admission::HealthCheck)
+            .unwrap();
+        assert!(matches!(
+            scheduler.health_check.acquire(&ctx, soon()),
+            Err(SearchError::Overloaded)
+        ));
+    }
+
+    #[test]
+    fn interactive_process_keeps_its_slot_within_its_time_slice() {
+        let scheduler = Scheduler::new(capacity(1));
+        let ctx = SearchContext::background();
+        let mut process = scheduler
+            .acquire(&ctx, SchedulingClass::Interactive, Admission::Wait)
+            .unwrap();
+        assert_eq!(process.yield_now(&ctx), Ok(()));
+        assert!(matches!(process.state, YieldState::Interactive { .. }));
+        assert!(scheduler.interactive.acquire(&ctx, soon()).is_err());
+    }
+
+    #[test]
+    fn interactive_process_moves_to_batch_queue_after_its_time_slice() {
+        let scheduler = Scheduler {
+            interactive_duration: Duration::ZERO,
+            ..Scheduler::new(capacity(4))
+        };
+        let ctx = SearchContext::background();
+        let mut process = scheduler
+            .acquire(&ctx, SchedulingClass::Interactive, Admission::Wait)
+            .unwrap();
+        assert_eq!(process.yield_now(&ctx), Ok(()));
+        assert_eq!(process.state, YieldState::Yielded);
+        assert!(matches!(process.permit, PermitSlot::Held(_)));
+        // The batch queue (capacity 1) is now taken by the process.
+        assert!(scheduler.batch.acquire(&ctx, soon()).is_err());
+        // Yielding again is a no-op.
+        assert_eq!(process.yield_now(&ctx), Ok(()));
+    }
+
+    #[test]
+    fn yield_with_done_context_leaves_the_process_without_a_slot() {
+        let scheduler = Scheduler {
+            interactive_duration: Duration::ZERO,
+            ..Scheduler::new(capacity(1))
+        };
+        let ctx = SearchContext::background().with_cancel();
+        let mut process = scheduler
+            .acquire(&ctx, SchedulingClass::Interactive, Admission::Wait)
+            .unwrap();
+        ctx.cancel();
+        assert_eq!(process.yield_now(&ctx), Err(ContextError::Canceled));
+        assert!(matches!(process.permit, PermitSlot::Released));
+        let background = SearchContext::background();
+        assert!(scheduler.interactive.acquire(&background, soon()).is_ok());
+    }
+
+    #[test]
+    fn batch_process_never_yields() {
+        let scheduler = Scheduler {
+            interactive_duration: Duration::ZERO,
+            ..Scheduler::new(capacity(4))
+        };
+        let ctx = SearchContext::background();
+        let mut process = scheduler
+            .acquire(&ctx, SchedulingClass::Batch, Admission::Wait)
+            .unwrap();
+        assert_eq!(process.state, YieldState::Yielded);
+        assert_eq!(process.yield_now(&ctx), Ok(()));
+    }
+}

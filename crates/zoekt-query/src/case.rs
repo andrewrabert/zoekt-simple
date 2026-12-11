@@ -152,3 +152,190 @@ impl Display for CaseMode {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regex::{CharClass, FlagState, RuneRange};
+    use crate::text::Scope;
+
+    fn substring(pattern: &str) -> Substring {
+        Substring {
+            pattern: pattern.to_owned(),
+            case: Case::Insensitive,
+            scope: Scope::Any,
+        }
+    }
+
+    fn regexp_query(pattern: &str) -> RegexpQuery {
+        RegexpQuery {
+            regexp: Regexp::parse(pattern, Flags::PERL).unwrap(),
+            case: Case::Insensitive,
+            scope: Scope::Any,
+        }
+    }
+
+    #[test]
+    fn case_yes_makes_substring_sensitive() {
+        let mut s = substring("foo");
+        s.apply_case(CaseMode::Yes);
+        assert_eq!(s.case, Case::Sensitive);
+    }
+
+    #[test]
+    fn case_no_makes_substring_insensitive() {
+        let mut s = substring("Foo");
+        s.case = Case::Sensitive;
+        s.apply_case(CaseMode::No);
+        assert_eq!(s.case, Case::Insensitive);
+    }
+
+    #[test]
+    fn case_auto_is_sensitive_only_with_ascii_uppercase() {
+        let mut upper = substring("fOo");
+        upper.apply_case(CaseMode::Auto);
+        assert_eq!(upper.case, Case::Sensitive);
+
+        let mut lower = substring("foo");
+        lower.case = Case::Sensitive;
+        lower.apply_case(CaseMode::Auto);
+        assert_eq!(lower.case, Case::Insensitive);
+
+        // Go's toLower only lowers A-Z.
+        let mut non_ascii = substring("ÄÖ");
+        non_ascii.apply_case(CaseMode::Auto);
+        assert_eq!(non_ascii.case, Case::Insensitive);
+    }
+
+    #[test]
+    fn case_auto_on_regexp_looks_at_literals_and_classes() {
+        let mut literal = regexp_query("Fo+");
+        literal.apply_case(CaseMode::Auto);
+        assert_eq!(literal.case, Case::Sensitive);
+
+        let mut class = regexp_query("[A-C]x+");
+        class.apply_case(CaseMode::Auto);
+        assert_eq!(class.case, Case::Sensitive);
+
+        let mut lower = regexp_query("fo+[a-c]");
+        lower.apply_case(CaseMode::Auto);
+        assert_eq!(lower.case, Case::Insensitive);
+    }
+
+    #[test]
+    fn case_yes_and_no_set_regexp_case() {
+        let mut q = regexp_query("fo+");
+        q.apply_case(CaseMode::Yes);
+        assert_eq!(q.case, Case::Sensitive);
+        q.apply_case(CaseMode::No);
+        assert_eq!(q.case, Case::Insensitive);
+    }
+
+    #[test]
+    fn applies_case_to_either_text_query() {
+        let mut text = TextQuery::Substring(substring("Foo"));
+        text.apply_case(CaseMode::Auto);
+        assert!(matches!(
+            text,
+            TextQuery::Substring(Substring {
+                case: Case::Sensitive,
+                ..
+            })
+        ));
+
+        let mut text = TextQuery::Regexp(regexp_query("Fo+"));
+        text.apply_case(CaseMode::No);
+        assert!(matches!(
+            text,
+            TextQuery::Regexp(RegexpQuery {
+                case: Case::Insensitive,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn lowers_ascii_letters_throughout_regexp_tree() {
+        let re = Regexp::parse("(AB|C[D-F])*X{2}Δ", Flags::PERL).unwrap();
+        let expected = Regexp::parse("(ab|c[d-f])*x{2}Δ", Flags::PERL).unwrap();
+        assert_eq!(re.to_ascii_lowercase(), expected);
+    }
+
+    #[test]
+    fn lowers_class_range_ends_independently() {
+        let class = CharClass(vec![RuneRange {
+            lo: Rune::from('0'),
+            hi: Rune::from('Z'),
+        }]);
+        let re = Regexp {
+            flags: Flags::default(),
+            node: Node::CharClass(class),
+        };
+        let Node::CharClass(lowered) = re.to_ascii_lowercase().node else {
+            panic!("class stays a class");
+        };
+        assert_eq!(
+            lowered,
+            CharClass(vec![RuneRange {
+                lo: Rune::from('0'),
+                hi: Rune::from('z'),
+            }])
+        );
+    }
+
+    #[test]
+    fn case_folds_literals_by_setting_fold_flag() {
+        let re = Regexp::parse("ab", Flags::PERL).unwrap().case_folded();
+        assert_eq!(re.flags.state(Flags::FOLD_CASE), FlagState::Set);
+        assert_eq!(
+            re.to_hir().to_string(),
+            Regexp::parse("(?i)ab", Flags::PERL)
+                .unwrap()
+                .to_hir()
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn case_folds_nested_classes_and_repeats() {
+        let re = Regexp::parse("(?:x[a-c])+y?", Flags::PERL).unwrap();
+        assert_eq!(
+            re.case_folded().to_hir().to_string(),
+            "(?:(?:[Xx][A-Ca-c])+[Yy]?)"
+        );
+    }
+
+    #[test]
+    fn case_folds_negated_class_by_excluding_both_cases() {
+        let re = Regexp::parse("[^a]", Flags::PERL).unwrap();
+        let folded = re.case_folded();
+        let expected = Regexp::parse("(?i)[^a]", Flags::PERL).unwrap();
+        assert_eq!(
+            folded,
+            Regexp {
+                flags: folded.flags,
+                node: expected.node
+            }
+        );
+    }
+
+    #[test]
+    fn parses_case_mode_names() {
+        assert_eq!("yes".parse::<CaseMode>().unwrap(), CaseMode::Yes);
+        assert_eq!("no".parse::<CaseMode>().unwrap(), CaseMode::No);
+        assert_eq!("auto".parse::<CaseMode>().unwrap(), CaseMode::Auto);
+    }
+
+    #[test]
+    fn rejects_unknown_case_mode() {
+        let err = "YES".parse::<CaseMode>().unwrap_err();
+        assert!(matches!(err, ParseError::UnknownCase { ref arg } if arg == "YES"));
+    }
+
+    #[test]
+    fn displays_case_mode_names() {
+        assert_eq!(CaseMode::Yes.to_string(), "yes");
+        assert_eq!(CaseMode::No.to_string(), "no");
+        assert_eq!(CaseMode::Auto.to_string(), "auto");
+    }
+}

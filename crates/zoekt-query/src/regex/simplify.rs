@@ -159,3 +159,139 @@ const HOLE: Regexp = Regexp {
     flags: Flags(0),
     node: Node::EmptyMatch,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regex::ast::{CaptureIndex, CaptureName, Literal};
+
+    fn simplified(pattern: &str) -> Regexp {
+        Regexp::parse(pattern, Flags::PERL).unwrap().simplify()
+    }
+
+    fn a() -> Regexp {
+        Regexp {
+            flags: Flags::default(),
+            node: Node::Literal(Literal::from("a")),
+        }
+    }
+
+    fn unary(node: fn(Box<Regexp>) -> Node, sub: Regexp) -> Regexp {
+        Regexp {
+            flags: Flags::default(),
+            node: node(Box::new(sub)),
+        }
+    }
+
+    fn concat(subs: Vec<Regexp>) -> Regexp {
+        Regexp {
+            flags: Flags::default(),
+            node: Node::Concat(subs),
+        }
+    }
+
+    #[test]
+    fn zero_repeat_is_empty_match() {
+        assert!(matches!(simplified("a{0}").node, Node::EmptyMatch));
+    }
+
+    #[test]
+    fn open_repeat_from_zero_is_star() {
+        assert_eq!(simplified("a{0,}"), unary(Node::Star, a()));
+    }
+
+    #[test]
+    fn open_repeat_from_one_is_plus() {
+        assert_eq!(simplified("a{1,}"), unary(Node::Plus, a()));
+    }
+
+    #[test]
+    fn open_repeat_from_n_is_copies_then_plus() {
+        assert_eq!(
+            simplified("a{3,}"),
+            concat(vec![a(), a(), unary(Node::Plus, a())])
+        );
+    }
+
+    #[test]
+    fn exact_single_repeat_is_the_operand() {
+        assert_eq!(simplified("a{1}"), a());
+        assert_eq!(simplified("a{1,1}"), a());
+    }
+
+    #[test]
+    fn exact_repeat_is_copies() {
+        assert_eq!(simplified("a{2}"), concat(vec![a(), a()]));
+    }
+
+    #[test]
+    fn bounded_repeat_nests_optional_suffix() {
+        assert_eq!(
+            simplified("a{2,4}"),
+            concat(vec![
+                a(),
+                a(),
+                unary(Node::Quest, concat(vec![a(), unary(Node::Quest, a())])),
+            ])
+        );
+        assert_eq!(
+            simplified("a{0,2}"),
+            unary(Node::Quest, concat(vec![a(), unary(Node::Quest, a())]))
+        );
+        assert_eq!(simplified("a{0,1}"), unary(Node::Quest, a()));
+    }
+
+    #[test]
+    fn collapses_idempotent_nested_operators() {
+        assert_eq!(simplified("(?:a*)*"), unary(Node::Star, a()));
+        assert_eq!(simplified("(?:a+)+"), unary(Node::Plus, a()));
+        assert_eq!(simplified("(?:a?)?"), unary(Node::Quest, a()));
+    }
+
+    #[test]
+    fn keeps_nested_operators_of_different_greediness() {
+        let re = simplified("(?:a+)+?");
+        assert_eq!(re.flags.state(Flags::NON_GREEDY), FlagState::Set);
+        assert!(matches!(re.node, Node::Plus(ref sub) if matches!(sub.node, Node::Plus(_))));
+    }
+
+    #[test]
+    fn keeps_nested_operators_of_different_kinds() {
+        assert_eq!(
+            simplified("(?:a*)+"),
+            unary(Node::Plus, unary(Node::Star, a()))
+        );
+    }
+
+    #[test]
+    fn repeating_empty_match_is_empty_match() {
+        assert!(matches!(simplified("(?:)*").node, Node::EmptyMatch));
+    }
+
+    #[test]
+    fn simplifies_inside_captures_and_alternations() {
+        let re = simplified("(a{2})|b{2}");
+        let Node::Alternate(subs) = re.node else {
+            panic!("expected an alternation");
+        };
+        assert_eq!(subs.len(), 2);
+        assert_eq!(
+            subs[0],
+            Regexp {
+                flags: Flags::default(),
+                node: Node::Capture {
+                    index: CaptureIndex(1),
+                    name: CaptureName::Unnamed,
+                    sub: Box::new(concat(vec![a(), a()])),
+                },
+            }
+        );
+        assert_eq!(subs[1].to_hir().to_string(), "(?:bb)");
+    }
+
+    #[test]
+    fn leaves_other_nodes_unchanged() {
+        let re = Regexp::parse("^a.$", Flags::PERL).unwrap();
+        assert_eq!(re.clone().simplify(), re);
+    }
+}

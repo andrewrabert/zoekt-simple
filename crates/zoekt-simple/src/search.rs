@@ -280,3 +280,199 @@ impl From<SearchOutcome> for std::process::ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser as _;
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: SearchArgs,
+    }
+
+    fn parse(args: &[&str]) -> SearchArgs {
+        let argv = ["search", "--zoekt-url", "http://zoekt"]
+            .into_iter()
+            .chain(args.iter().copied());
+        Cli::try_parse_from(argv).unwrap().args
+    }
+
+    #[test]
+    fn parses_output_modes_leniently() {
+        let cases = [
+            ("lines", CliOutputMode::Lines),
+            ("files", CliOutputMode::Files),
+            ("repos", CliOutputMode::Repos),
+            ("repos_detail", CliOutputMode::Unrecognized),
+            ("", CliOutputMode::Unrecognized),
+        ];
+        for (text, mode) in cases {
+            assert_eq!(text.parse::<CliOutputMode>(), Ok(mode), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_when_values_mean_never() {
+        let cases = [
+            ("auto", When::Auto),
+            ("always", When::Always),
+            ("never", When::Never),
+            ("yes", When::Never),
+            ("", When::Never),
+        ];
+        for (text, when) in cases {
+            assert_eq!(text.parse::<When>(), Ok(when), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn repo_only_queries_list_repositories_in_lines_and_repos_modes() {
+        use QueryShape::{General, RepoOnly};
+        let cases = [
+            (CliOutputMode::Lines, RepoOnly, CliPlan::ListRepos),
+            (CliOutputMode::Repos, RepoOnly, CliPlan::ListRepos),
+            (
+                CliOutputMode::Files,
+                RepoOnly,
+                CliPlan::Search(CliOutputMode::Files),
+            ),
+            (
+                CliOutputMode::Unrecognized,
+                RepoOnly,
+                CliPlan::Search(CliOutputMode::Unrecognized),
+            ),
+            (
+                CliOutputMode::Lines,
+                General,
+                CliPlan::Search(CliOutputMode::Lines),
+            ),
+            (
+                CliOutputMode::Repos,
+                General,
+                CliPlan::Search(CliOutputMode::Repos),
+            ),
+        ];
+        for (mode, shape, plan) in cases {
+            assert_eq!(mode.plan(shape), plan, "{mode:?} {shape:?}");
+        }
+    }
+
+    #[test]
+    fn default_flags_choose_ripgrep_text_with_line_numbers() {
+        let args = parse(&["needle"]);
+        assert_eq!(args.query, ["needle"]);
+        assert_eq!(args.max_results, 50);
+        assert_eq!(args.context, 0);
+        assert_eq!(args.output_mode, CliOutputMode::Lines);
+        assert_eq!(
+            OutputChoices::from(&args),
+            OutputChoices {
+                encoding: Encoding::Text,
+                line_format: LineFormat::Ripgrep,
+                position: Position::Line,
+                listing: Listing::Matches,
+                color: When::Auto,
+                heading: When::Auto,
+                gaps: GapMarkers::Hidden,
+            }
+        );
+    }
+
+    #[test]
+    fn query_terms_keep_hyphenated_words() {
+        let args = parse(&["-n", "5", "class", "-file:java", "needle"]);
+        assert_eq!(args.query, ["class", "-file:java", "needle"]);
+        assert_eq!(args.max_results, 5);
+    }
+
+    #[test]
+    fn requires_a_query() {
+        let err = Cli::try_parse_from(["search", "--zoekt-url", "http://zoekt"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn vimgrep_implies_columns() {
+        let args = parse(&["--vimgrep", "x"]);
+        let choices = OutputChoices::from(&args);
+        assert_eq!(choices.line_format, LineFormat::Vimgrep);
+        assert_eq!(choices.position, Position::LineAndColumn);
+    }
+
+    #[test]
+    fn line_number_and_column_flags_select_the_position() {
+        assert_eq!(
+            OutputChoices::from(&parse(&["-N", "x"])).position,
+            Position::Hidden
+        );
+        assert_eq!(
+            OutputChoices::from(&parse(&["-N", "--column", "x"])).position,
+            Position::Column
+        );
+        assert_eq!(
+            OutputChoices::from(&parse(&["--column", "x"])).position,
+            Position::LineAndColumn
+        );
+    }
+
+    #[test]
+    fn other_flags_map_to_their_choices() {
+        let args = parse(&[
+            "--json",
+            "-l",
+            "-C",
+            "2",
+            "--color",
+            "always",
+            "--heading",
+            "sometimes",
+            "--output-mode",
+            "files",
+            "x",
+        ]);
+        let choices = OutputChoices::from(&args);
+        assert_eq!(choices.encoding, Encoding::Json);
+        assert_eq!(choices.listing, Listing::FilesOnly);
+        assert_eq!(choices.gaps, GapMarkers::Shown);
+        assert_eq!(choices.color, When::Always);
+        assert_eq!(choices.heading, When::Never);
+        assert_eq!(args.output_mode, CliOutputMode::Files);
+    }
+
+    #[test]
+    fn negative_context_shows_no_gap_markers() {
+        assert_eq!(
+            OutputChoices::from(&parse(&["-C=-1", "x"])).gaps,
+            GapMarkers::Hidden
+        );
+    }
+
+    #[test]
+    fn only_matched_results_exit_successfully() {
+        assert_eq!(
+            std::process::ExitCode::from(SearchOutcome::Matched),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            std::process::ExitCode::from(SearchOutcome::NoMatches),
+            std::process::ExitCode::from(1)
+        );
+        assert_eq!(
+            std::process::ExitCode::from(SearchOutcome::Truncated),
+            std::process::ExitCode::from(1)
+        );
+    }
+
+    #[tokio::test]
+    async fn running_without_a_url_fails_before_any_request() {
+        let mut args = parse(&["needle"]);
+        args.zoekt_url = None;
+        let err = args.run().await.unwrap_err();
+        assert!(
+            matches!(err, SearchError::MissingUrl(MissingServerUrl)),
+            "{err:?}"
+        );
+    }
+}

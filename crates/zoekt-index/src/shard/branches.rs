@@ -55,3 +55,71 @@ impl From<&[RepositoryBranch]> for RepoBranches {
         RepoBranches { by_name, by_mask }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::repository::CommitId;
+
+    fn branches(names: &[&str]) -> Vec<RepositoryBranch> {
+        names
+            .iter()
+            .map(|name| RepositoryBranch {
+                name: BranchName((*name).to_owned()),
+                version: CommitId("abc".to_owned()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn gives_branch_j_bit_j() {
+        let repo = RepoBranches::from(branches(&["main", "dev", "release"]).as_slice());
+        let mut by_name: Vec<(String, u64)> = repo
+            .iter()
+            .map(|(name, mask)| (name.0.clone(), mask.0))
+            .collect();
+        by_name.sort();
+        assert_eq!(
+            by_name,
+            [
+                ("dev".to_owned(), 2),
+                ("main".to_owned(), 1),
+                ("release".to_owned(), 4)
+            ]
+        );
+        assert_eq!(
+            repo.name(BranchMask(4)),
+            BranchNameLookup::Known(&BranchName("release".to_owned()))
+        );
+    }
+
+    #[test]
+    fn unknown_or_combined_masks_have_no_name() {
+        let repo = RepoBranches::from(branches(&["main", "dev"]).as_slice());
+        assert_eq!(repo.name(BranchMask(3)), BranchNameLookup::Unknown);
+        assert_eq!(repo.name(BranchMask(8)), BranchNameLookup::Unknown);
+    }
+
+    #[test]
+    fn branches_past_bit_63_get_an_empty_mask() {
+        let names: Vec<String> = (0..66).map(|index| format!("b{index}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let repo = RepoBranches::from(branches(&names).as_slice());
+        let mask_of = |name: &str| {
+            repo.iter()
+                .find(|(branch, _)| branch.0 == name)
+                .map(|(_, mask)| mask)
+        };
+        assert_eq!(mask_of("b63"), Some(BranchMask(1 << 63)));
+        assert_eq!(mask_of("b64"), Some(BranchMask(0)));
+        assert_eq!(mask_of("b65"), Some(BranchMask(0)));
+    }
+
+    #[test]
+    fn no_branches_know_no_names() {
+        let repo = RepoBranches::from(&[][..]);
+        assert_eq!(repo.iter().count(), 0);
+        assert_eq!(repo.name(BranchMask(1)), BranchNameLookup::Unknown);
+    }
+}

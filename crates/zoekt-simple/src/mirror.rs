@@ -65,3 +65,95 @@ impl MirrorHost {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        host: MirrorHost,
+    }
+
+    fn parse(argv: &[&str]) -> Result<MirrorHost, clap::Error> {
+        <Cli as clap::Parser>::try_parse_from(std::iter::once("mirror").chain(argv.iter().copied()))
+            .map(|cli| cli.host)
+    }
+
+    #[test]
+    fn parses_each_host_subcommand() {
+        assert!(matches!(
+            parse(&["github", "--dest", "/d", "--org", "acme"]),
+            Ok(MirrorHost::Github(_))
+        ));
+        assert!(matches!(
+            parse(&["gitlab", "--dest", "/d"]),
+            Ok(MirrorHost::Gitlab(_))
+        ));
+        assert!(matches!(
+            parse(&["gitea", "--dest", "/d"]),
+            Ok(MirrorHost::Gitea(_))
+        ));
+        assert!(matches!(
+            parse(&["gerrit", "--dest", "/d", "https://review.example.com"]),
+            Ok(MirrorHost::Gerrit(_))
+        ));
+        assert!(matches!(
+            parse(&["bitbucket-server", "--dest", "/d", "--url", "https://bb"]),
+            Ok(MirrorHost::BitbucketServer(_))
+        ));
+        assert!(matches!(
+            parse(&["gitiles", "--dest", "/d", "--type", "cgit", "https://c"]),
+            Ok(MirrorHost::Gitiles(_))
+        ));
+    }
+
+    #[test]
+    fn destination_is_required_and_non_empty() {
+        let missing = parse(&["github", "--org", "acme"]).expect_err("no dest");
+        assert_eq!(
+            missing.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        let empty = parse(&["github", "--dest", "", "--org", "acme"]).expect_err("empty dest");
+        assert_eq!(empty.kind(), clap::error::ErrorKind::ValueValidation);
+        assert!(empty.to_string().contains("must set --dest"), "{empty}");
+    }
+
+    #[test]
+    fn rejects_unknown_choice_values() {
+        for argv in [
+            &[
+                "gerrit",
+                "--dest",
+                "/d",
+                "--repo-name-format",
+                "short",
+                "https://r",
+            ][..],
+            &["bitbucket-server", "--dest", "/d", "--type", "normal"],
+            &["gitiles", "--dest", "/d", "--type", "gitweb", "https://g"],
+            &[
+                "gitlab",
+                "--dest",
+                "/d",
+                "--last-activity-after",
+                "01/02/2006",
+            ],
+        ] {
+            let error = parse(argv).expect_err("invalid value");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn url_arguments_must_parse() {
+        let error = parse(&["gerrit", "--dest", "/d", "://bad"]).expect_err("bad url");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+}

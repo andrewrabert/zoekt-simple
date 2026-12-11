@@ -71,3 +71,71 @@ impl LanguageTable {
         self.codes.sz as usize
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::Write as _;
+
+    use crate::metadata::IndexMetadata;
+
+    fn mapped(bytes: &[u8]) -> (tempfile::NamedTempFile, IndexFile) {
+        let mut temp = tempfile::NamedTempFile::new().expect("temp file");
+        temp.write_all(bytes).expect("writes");
+        let file = IndexFile::open(temp.path()).expect("maps");
+        (temp, file)
+    }
+
+    fn metadata(feature: i64) -> IndexMetadata {
+        IndexMetadata {
+            index_feature_version: FeatureVersion(feature),
+            language_map: [
+                ("Go".to_owned(), LanguageCode(0)),
+                ("C".to_owned(), LanguageCode(1)),
+                ("Wide".to_owned(), LanguageCode(256)),
+            ]
+            .into(),
+            ..IndexMetadata::default()
+        }
+    }
+
+    #[test]
+    fn reads_one_byte_codes_before_feature_12() {
+        let (_temp, file) = mapped(&[9, 0, 1, 1]);
+        let section = SimpleSection { off: 1, sz: 3 };
+        let table = LanguageTable::load(&file, section, &metadata(11)).expect("loads");
+        assert_eq!(table.name(&file, DocId(0)), "Go");
+        assert_eq!(table.name(&file, DocId(1)), "C");
+        assert_eq!(table.name(&file, DocId(2)), "C");
+        assert_eq!(table.size_bytes(), 3);
+    }
+
+    #[test]
+    fn reads_two_byte_little_endian_codes_from_feature_12() {
+        let (_temp, file) = mapped(&[1, 0, 0, 1, 0, 0]);
+        let section = SimpleSection { off: 0, sz: 6 };
+        let table = LanguageTable::load(&file, section, &metadata(12)).expect("loads");
+        assert_eq!(table.name(&file, DocId(0)), "C");
+        assert_eq!(table.name(&file, DocId(1)), "Wide");
+        assert_eq!(table.name(&file, DocId(2)), "Go");
+    }
+
+    #[test]
+    fn unknown_codes_and_documents_have_no_name() {
+        let (_temp, file) = mapped(&[7, 0]);
+        let section = SimpleSection { off: 0, sz: 2 };
+        let table = LanguageTable::load(&file, section, &metadata(12)).expect("loads");
+        assert_eq!(table.name(&file, DocId(0)), "");
+        assert_eq!(table.name(&file, DocId(1)), "");
+    }
+
+    #[test]
+    fn rejects_a_section_outside_the_file() {
+        let (_temp, file) = mapped(&[0]);
+        assert!(matches!(
+            LanguageTable::load(&file, SimpleSection { off: 0, sz: 4 }, &metadata(12)),
+            Err(LoadError::Read(_))
+        ));
+    }
+}

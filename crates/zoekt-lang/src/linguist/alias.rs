@@ -2,3 +2,15 @@
 //! languages.yml.
 
 include!(concat!(env!("OUT_DIR"), "/alias.rs"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliases_and_lowercased_names_map_to_language() {
+        assert_eq!(LANGUAGE_BY_ALIAS.get("golang"), Some(&"Go"));
+        assert_eq!(LANGUAGE_BY_ALIAS.get("emacs_lisp"), Some(&"Emacs Lisp"));
+        assert_eq!(LANGUAGE_BY_ALIAS.get("Go"), None);
+    }
+}

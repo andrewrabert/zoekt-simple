@@ -360,3 +360,95 @@ impl Throttle {
         self.released.notify_one();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::num::NonZeroUsize;
+
+    use crate::ctags::command::CtagsLocation;
+    use crate::repository::RepoUrl;
+
+    fn options(parallelism: usize) -> BuildOptions {
+        BuildOptions {
+            index_dir: IndexDir::from(PathBuf::from("/nonexistent-index")),
+            parallelism: Parallelism::from(NonZeroUsize::new(parallelism).expect("nonzero")),
+            ctags: CtagsLocation::NotFound,
+        }
+    }
+
+    #[test]
+    fn requires_a_repository_name() {
+        assert!(matches!(
+            Builder::new(&options(1), Repository::default(), BTreeMap::new()),
+            Err(BuildError::MissingName)
+        ));
+    }
+
+    #[test]
+    fn unparsable_url_leaves_the_name_missing() {
+        let repository = Repository {
+            url: RepoUrl("http://[::1".to_owned()),
+            ..Repository::default()
+        };
+        assert!(matches!(
+            Builder::new(&options(1), repository, BTreeMap::new()),
+            Err(BuildError::MissingName)
+        ));
+    }
+
+    #[test]
+    fn a_name_from_the_url_gets_past_the_name_check() {
+        let repository = Repository {
+            url: RepoUrl("https://github.com/foo/bar".to_owned()),
+            ..Repository::default()
+        };
+        let Err(BuildError::Ctags(error)) = Builder::new(&options(1), repository, BTreeMap::new())
+        else {
+            panic!("expected the ctags check to fail");
+        };
+        assert!(matches!(
+            *error,
+            crate::ctags::command::CtagsBinaryError::NotFound
+        ));
+    }
+
+    #[test]
+    fn requires_a_ctags_binary() {
+        let repository = Repository {
+            name: RepoName("repo".to_owned()),
+            ..Repository::default()
+        };
+        let Err(error) = Builder::new(&options(1), repository, BTreeMap::new()) else {
+            panic!("expected the ctags check to fail");
+        };
+        assert_eq!(
+            error.to_string(),
+            "ctags binary not found for universal parser type"
+        );
+    }
+
+    #[test]
+    fn throttle_counts_available_builds() {
+        let throttle = Throttle::new(Parallelism::from(NonZeroUsize::new(2).expect("nonzero")));
+        throttle.acquire();
+        throttle.acquire();
+        assert_eq!(*throttle.available.lock().expect("unpoisoned"), 0);
+        throttle.release();
+        assert_eq!(*throttle.available.lock().expect("unpoisoned"), 1);
+    }
+
+    #[test]
+    fn throttle_waits_for_a_release() {
+        let throttle = Arc::new(Throttle::new(Parallelism::from(NonZeroUsize::MIN)));
+        throttle.acquire();
+        let waiter = {
+            let throttle = Arc::clone(&throttle);
+            thread::spawn(move || throttle.acquire())
+        };
+        throttle.release();
+        waiter.join().expect("waiter acquires after the release");
+        assert_eq!(*throttle.available.lock().expect("unpoisoned"), 0);
+    }
+}

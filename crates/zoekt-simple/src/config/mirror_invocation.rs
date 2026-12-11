@@ -361,3 +361,474 @@ impl From<&GitRepo> for GitMirrorName {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::config::mirror_entry::MirrorSource;
+    use crate::config::yaml::ConfigYaml;
+
+    fn source(yaml: &str) -> MirrorSource {
+        let parsed: ConfigYaml = serde_norway::from_str(yaml).expect("parses");
+        let mut mirrors = Config::try_from(parsed).expect("converts").mirrors;
+        mirrors.remove(0).0
+    }
+
+    /// The argv after the program, and the environment overrides.
+    fn argv(invocation: &MirrorInvocation) -> (Vec<String>, Vec<(String, String)>) {
+        let exe = SelfExe(PathBuf::from("/usr/bin/zoekt-simple"));
+        let MirrorCommand::Spawn(command) = invocation.command(&exe, Path::new("/data/repos"))
+        else {
+            panic!("expected a command");
+        };
+        let std = command.as_std();
+        assert_eq!(std.get_program(), "/usr/bin/zoekt-simple");
+        let args = std
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let envs = std
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        (args, envs)
+    }
+
+    fn github(yaml: &str, owner: GitHubOwner, token: SecretFile) -> MirrorInvocation {
+        let MirrorSource::GitHub(mirror) = source(yaml) else {
+            panic!("expected GitHub");
+        };
+        MirrorInvocation::GitHub {
+            mirror,
+            owner,
+            token,
+        }
+    }
+
+    #[test]
+    fn github_command_with_defaults_excludes_archived_and_deletes() {
+        let invocation = github(
+            "mirrors:\n  - github: {}\n",
+            GitHubOwner::Org("acme".to_owned()),
+            SecretFile::Unset,
+        );
+        assert_eq!(
+            argv(&invocation).0,
+            [
+                "mirror",
+                "github",
+                "--dest",
+                "/data/repos",
+                "--org",
+                "acme",
+                "--no-archived",
+                "--delete"
+            ]
+        );
+    }
+
+    #[test]
+    fn github_command_passes_every_setting() {
+        let invocation = github(
+            "mirrors:\n  - github:\n      url: https://ghe.example.com\n      name: ^n$\n      exclude_repos: x\n      topics: [t1, t2]\n      exclude_topics: [t3]\n      archived: true\n      keep_deleted: true\n      forks: true\n      visibility: [public, internal]\n",
+            GitHubOwner::User("bob".to_owned()),
+            SecretFile::Path(PathBuf::from("/tmp/cred")),
+        );
+        assert_eq!(
+            argv(&invocation).0,
+            [
+                "mirror",
+                "github",
+                "--dest",
+                "/data/repos",
+                "--url",
+                "https://ghe.example.com",
+                "--user",
+                "bob",
+                "--name",
+                "^n$",
+                "--exclude",
+                "x",
+                "--token",
+                "/tmp/cred",
+                "--topic",
+                "t1",
+                "--topic",
+                "t2",
+                "--exclude-topic",
+                "t3",
+                "--forks",
+                "--visibility",
+                "public",
+                "--visibility",
+                "internal",
+            ]
+        );
+    }
+
+    #[test]
+    fn github_command_omits_an_empty_owner() {
+        let invocation = github(
+            "mirrors:\n  - github: {url: \"https://ghe.example.com\", keep_deleted: true, archived: true}\n",
+            GitHubOwner::User(String::new()),
+            SecretFile::Unset,
+        );
+        assert_eq!(
+            argv(&invocation).0,
+            [
+                "mirror",
+                "github",
+                "--dest",
+                "/data/repos",
+                "--url",
+                "https://ghe.example.com"
+            ]
+        );
+    }
+
+    #[test]
+    fn gitiles_and_cgit_commands_end_with_the_url() {
+        let MirrorSource::Gitiles(mirror) =
+            source("mirrors:\n  - gitiles: {url: \"https://g.example.com\", exclude: e}\n")
+        else {
+            panic!("expected Gitiles");
+        };
+        assert_eq!(
+            argv(&MirrorInvocation::Gitiles { mirror }).0,
+            [
+                "mirror",
+                "gitiles",
+                "--dest",
+                "/data/repos",
+                "--name",
+                "",
+                "--exclude",
+                "e",
+                "https://g.example.com"
+            ]
+        );
+        let MirrorSource::CGit(mirror) =
+            source("mirrors:\n  - cgit: {url: \"https://c.example.com\", name: n}\n")
+        else {
+            panic!("expected CGit");
+        };
+        assert_eq!(
+            argv(&MirrorInvocation::CGit { mirror }).0,
+            [
+                "mirror",
+                "gitiles",
+                "--type",
+                "cgit",
+                "--dest",
+                "/data/repos",
+                "--name",
+                "n",
+                "https://c.example.com"
+            ]
+        );
+    }
+
+    #[test]
+    fn bitbucket_server_command_passes_its_settings() {
+        let MirrorSource::BitbucketServer(mirror) = source(
+            "mirrors:\n  - bitbucket_server: {url: \"https://bb.example.com\", project: PRJ, disable_tls: true, project_type: NORMAL, name: n, exclude: e}\n",
+        ) else {
+            panic!("expected Bitbucket Server");
+        };
+        let invocation = MirrorInvocation::BitbucketServer {
+            mirror,
+            credentials: SecretFile::Path(PathBuf::from("/tmp/bb")),
+        };
+        assert_eq!(
+            argv(&invocation).0,
+            [
+                "mirror",
+                "bitbucket-server",
+                "--dest",
+                "/data/repos",
+                "--url",
+                "https://bb.example.com",
+                "--project",
+                "PRJ",
+                "--disable-tls",
+                "--type",
+                "NORMAL",
+                "--name",
+                "n",
+                "--exclude",
+                "e",
+                "--credentials",
+                "/tmp/bb",
+                "--delete"
+            ]
+        );
+    }
+
+    #[test]
+    fn gitlab_command_passes_its_settings() {
+        let MirrorSource::GitLab(mirror) = source(
+            "mirrors:\n  - gitlab: {url: \"https://gl.example.com\", name: n, exclude_repos: e, only_public: true, exclude_user_repos: true}\n",
+        ) else {
+            panic!("expected GitLab");
+        };
+        let invocation = MirrorInvocation::GitLab {
+            mirror,
+            token: SecretFile::Path(PathBuf::from("/tmp/gl")),
+        };
+        assert_eq!(
+            argv(&invocation).0,
+            [
+                "mirror",
+                "gitlab",
+                "--dest",
+                "/data/repos",
+                "--url",
+                "https://gl.example.com",
+                "--name",
+                "n",
+                "--exclude",
+                "e",
+                "--public",
+                "--exclude-user",
+                "--token",
+                "/tmp/gl",
+                "--no-archived",
+                "--delete"
+            ]
+        );
+    }
+
+    #[test]
+    fn gerrit_command_ends_with_the_url() {
+        let MirrorSource::Gerrit(mirror) = source(
+            "mirrors:\n  - gerrit: {url: \"https://review.example.com\", active: true, fetch_meta_config: true, repo_name_format: project, keep_deleted: true}\n",
+        ) else {
+            panic!("expected Gerrit");
+        };
+        let invocation = MirrorInvocation::Gerrit {
+            mirror,
+            http_credentials: SecretFile::Path(PathBuf::from("/tmp/gerrit")),
+        };
+        assert_eq!(
+            argv(&invocation).0,
+            [
+                "mirror",
+                "gerrit",
+                "--dest",
+                "/data/repos",
+                "--http-credentials",
+                "/tmp/gerrit",
+                "--active",
+                "--fetch-meta-config",
+                "--repo-name-format",
+                "project",
+                "https://review.example.com"
+            ]
+        );
+    }
+
+    #[test]
+    fn gitea_command_prefers_user_over_org() {
+        let MirrorSource::Gitea(mirror) = source(
+            "mirrors:\n  - gitea: {url: \"https://gitea.example.com\", user: u, org: o, topics: [a], exclude_topics: [b], forks: true, archived: true}\n",
+        ) else {
+            panic!("expected Gitea");
+        };
+        let invocation = MirrorInvocation::Gitea {
+            mirror,
+            token: SecretFile::Unset,
+        };
+        assert_eq!(
+            argv(&invocation).0,
+            [
+                "mirror",
+                "gitea",
+                "--dest",
+                "/data/repos",
+                "--url",
+                "https://gitea.example.com",
+                "--user",
+                "u",
+                "--topic",
+                "a",
+                "--exclude-topic",
+                "b",
+                "--delete",
+                "--forks"
+            ]
+        );
+        let MirrorSource::Gitea(mirror) =
+            source("mirrors:\n  - gitea: {url: \"https://gitea.example.com\", org: o}\n")
+        else {
+            panic!("expected Gitea");
+        };
+        let (args, _) = argv(&MirrorInvocation::Gitea {
+            mirror,
+            token: SecretFile::Unset,
+        });
+        assert_eq!(&args[6..8], ["--org", "o"]);
+    }
+
+    #[test]
+    fn git_clone_command_uses_the_encoded_name_and_trusts_any_owner() {
+        let invocation = MirrorInvocation::GitClone {
+            repo: GitRepo::Url("https://example.com/team/project.git".to_owned()),
+        };
+        let (args, envs) = argv(&invocation);
+        assert_eq!(
+            args,
+            [
+                "git-clone",
+                "--dest",
+                "/data/repos/git",
+                "--dest-name",
+                "ZXhhbXBsZS5jb20vdGVhbS9wcm9qZWN0",
+                "--name",
+                "example.com/team/project",
+                "https://example.com/team/project.git"
+            ]
+        );
+        assert_eq!(
+            envs,
+            [
+                ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
+                ("GIT_CONFIG_KEY_0".to_owned(), "safe.directory".to_owned()),
+                ("GIT_CONFIG_VALUE_0".to_owned(), "*".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn inert_invocation_is_ignored() {
+        let exe = SelfExe(PathBuf::from("/usr/bin/zoekt-simple"));
+        assert!(matches!(
+            MirrorInvocation::Inert.command(&exe, Path::new("/data")),
+            MirrorCommand::Ignored
+        ));
+    }
+
+    #[test]
+    fn git_mirror_name_prefers_the_configured_name() {
+        let repo = GitRepo::Detailed {
+            url: "https://example.com/a.git".to_owned(),
+            name: "my/name".to_owned(),
+        };
+        assert_eq!(GitMirrorName::from(&repo).as_str(), "my/name");
+    }
+
+    #[test]
+    fn git_mirror_name_is_host_and_path_without_dot_git() {
+        let name = |url: &str| {
+            GitMirrorName::from(&GitRepo::Url(url.to_owned()))
+                .as_str()
+                .to_owned()
+        };
+        assert_eq!(name("https://example.com/a/b.git"), "example.com/a/b");
+        assert_eq!(
+            name("https://example.com:8443/a//b/"),
+            "example.com:8443/a/b"
+        );
+        assert_eq!(name("https://example.com/a.git.git"), "example.com/a.git");
+        assert_eq!(name("ssh://git@example.com/x"), "example.com/x");
+    }
+
+    #[test]
+    fn git_mirror_name_falls_back_to_an_unparseable_url() {
+        let repo = GitRepo::Url("://not a url".to_owned());
+        assert_eq!(GitMirrorName::from(&repo).as_str(), "://not a url");
+    }
+
+    #[test]
+    fn git_mirror_dir_name_is_unpadded_url_safe_base64() {
+        let repo = GitRepo::Detailed {
+            url: "u".to_owned(),
+            name: "a?>".to_owned(),
+        };
+        assert_eq!(GitMirrorName::from(&repo).dir_name(), "YT8-");
+    }
+
+    #[test]
+    fn scoping_matches_github_owner_and_narrows_the_name() {
+        let invocation = github(
+            "mirrors:\n  - github: {name: anything}\n",
+            GitHubOwner::Org("acme".to_owned()),
+            SecretFile::Unset,
+        );
+        let ScopedMirror::Matched(scoped) = invocation.scoped("acme", "widget") else {
+            panic!("expected a match");
+        };
+        let MirrorInvocation::GitHub { mirror, owner, .. } = *scoped else {
+            panic!("expected GitHub");
+        };
+        assert_eq!(mirror.name, "^widget$");
+        assert_eq!(owner, GitHubOwner::Org("acme".to_owned()));
+        assert!(matches!(
+            invocation.scoped("other", "widget"),
+            ScopedMirror::Unmatched
+        ));
+        assert!(matches!(
+            invocation.scoped("", "widget"),
+            ScopedMirror::Matched(_)
+        ));
+    }
+
+    #[test]
+    fn scoping_other_hosts_matches_only_an_empty_owner() {
+        let MirrorSource::GitLab(mirror) =
+            source("mirrors:\n  - gitlab: {url: \"https://gl.example.com\"}\n")
+        else {
+            panic!("expected GitLab");
+        };
+        let invocation = MirrorInvocation::GitLab {
+            mirror,
+            token: SecretFile::Unset,
+        };
+        assert!(matches!(
+            invocation.scoped("acme", "x"),
+            ScopedMirror::Unmatched
+        ));
+        let ScopedMirror::Matched(scoped) = invocation.scoped("", "x") else {
+            panic!("expected a match");
+        };
+        let MirrorInvocation::GitLab { mirror, .. } = *scoped else {
+            panic!("expected GitLab");
+        };
+        assert_eq!(mirror.name, "^x$");
+    }
+
+    #[test]
+    fn scoping_a_git_clone_names_the_repo() {
+        let invocation = MirrorInvocation::GitClone {
+            repo: GitRepo::Url("https://example.com/a.git".to_owned()),
+        };
+        let ScopedMirror::Matched(scoped) = invocation.scoped("", "a") else {
+            panic!("expected a match");
+        };
+        let MirrorInvocation::GitClone { repo } = *scoped else {
+            panic!("expected a git clone");
+        };
+        assert_eq!(
+            repo,
+            GitRepo::Detailed {
+                url: "https://example.com/a.git".to_owned(),
+                name: "^a$".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn scoping_an_inert_invocation_keeps_it_inert() {
+        assert!(matches!(
+            MirrorInvocation::Inert.scoped("", "a"),
+            ScopedMirror::Matched(scoped) if matches!(*scoped, MirrorInvocation::Inert)
+        ));
+    }
+}

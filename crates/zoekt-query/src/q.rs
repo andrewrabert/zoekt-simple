@@ -175,3 +175,260 @@ impl Q {
         f.write_str(")")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::branch::BranchMatch;
+    use crate::repo::{RawConfig, RepoId};
+    use crate::result_type::ResultType;
+    use crate::text::{Case, Scope};
+
+    fn substring(pattern: &str) -> Q {
+        Q::Substring(Substring {
+            pattern: pattern.to_owned(),
+            case: Case::Insensitive,
+            scope: Scope::Any,
+        })
+    }
+
+    #[test]
+    fn displays_constants_as_go_booleans() {
+        assert_eq!(Q::Const(Const::MatchAll).to_string(), "TRUE");
+        assert_eq!(Q::Const(Const::MatchNothing).to_string(), "FALSE");
+    }
+
+    #[test]
+    fn displays_and_or_not_lists() {
+        let q = Q::And(vec![
+            substring("a"),
+            Q::Or(vec![substring("b"), Q::Not(Box::new(substring("c")))]),
+        ]);
+        assert_eq!(
+            q.to_string(),
+            r#"(and substr:"a" (or substr:"b" (not substr:"c")))"#
+        );
+    }
+
+    #[test]
+    fn displays_empty_lists_with_trailing_space() {
+        assert_eq!(Q::And(vec![]).to_string(), "(and )");
+        assert_eq!(Q::Or(vec![]).to_string(), "(or )");
+    }
+
+    #[test]
+    fn displays_directives_and_filters() {
+        assert_eq!(Q::Case(CaseMode::Yes).to_string(), "case:yes");
+        assert_eq!(Q::OrOperator.to_string(), "orOp");
+        assert_eq!(
+            Q::RawConfig(RawConfig::NoForks).to_string(),
+            "rawConfig:RcNoForks"
+        );
+        assert_eq!(
+            Q::Branch(Branch {
+                pattern: "dev".to_owned(),
+                matching: BranchMatch::Exact,
+            })
+            .to_string(),
+            r#"branch="dev""#
+        );
+        assert_eq!(
+            Q::RepoIds([RepoId::from(7)].into_iter().collect()).to_string(),
+            "(repoids repoid={7})"
+        );
+        assert_eq!(
+            Q::RepoSet(["b".to_owned(), "a".to_owned()].into_iter().collect()).to_string(),
+            "(reposet a b)"
+        );
+    }
+
+    #[test]
+    fn displays_symbol_with_its_text_atom() {
+        let q = Q::Symbol(TextQuery::Substring(Substring {
+            pattern: "Foo".to_owned(),
+            case: Case::Sensitive,
+            scope: Scope::Any,
+        }));
+        assert_eq!(q.to_string(), r#"sym:case_substr:"Foo""#);
+    }
+
+    #[test]
+    fn displays_language_by_canonical_name() {
+        let q: Q = "lang:go".parse().unwrap();
+        assert!(matches!(q, Q::Language(_)));
+        assert_eq!(q.to_string(), "lang:Go");
+    }
+
+    #[test]
+    fn displays_case_scope_as_its_child() {
+        assert_eq!(
+            Q::CaseScope(Box::new(substring("x"))).to_string(),
+            r#"substr:"x""#
+        );
+    }
+
+    #[test]
+    fn converts_text_query_into_matching_variant() {
+        let substring_q = Q::from(TextQuery::Substring(Substring {
+            pattern: "x".to_owned(),
+            case: Case::Insensitive,
+            scope: Scope::Content,
+        }));
+        assert!(
+            matches!(substring_q, Q::Substring(Substring { ref pattern, scope: Scope::Content, .. }) if pattern == "x")
+        );
+
+        let TextQuery::Regexp(regexp) = TextQuery::parse("a.b", Scope::Any).unwrap() else {
+            panic!("a.b is not a literal");
+        };
+        assert!(matches!(Q::from(TextQuery::Regexp(regexp)), Q::Regexp(_)));
+    }
+
+    #[test]
+    fn map_visits_children_before_parents() {
+        let q = Q::And(vec![
+            substring("a"),
+            Q::Not(Box::new(substring("b"))),
+            Q::Type(Type {
+                kind: ResultType::Repo,
+                child: TypeChild::Bound(Box::new(substring("c"))),
+            }),
+        ]);
+        let mut order = Vec::new();
+        q.map(&mut |q| {
+            order.push(q.to_string());
+            q
+        });
+        assert_eq!(
+            order,
+            [
+                r#"substr:"a""#,
+                r#"substr:"b""#,
+                r#"(not substr:"b")"#,
+                r#"substr:"c""#,
+                r#"(type:repo substr:"c")"#,
+                r#"(and substr:"a" (not substr:"b") (type:repo substr:"c"))"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn map_rebuilds_tree_from_replacements() {
+        let q = Q::Or(vec![substring("a"), substring("b")]);
+        let mapped = q.map(&mut |q| match q {
+            Q::Substring(s) if s.pattern == "a" => Q::Const(Const::MatchAll),
+            q => q,
+        });
+        assert_eq!(mapped.to_string(), r#"(or TRUE substr:"b")"#);
+    }
+
+    #[test]
+    fn map_does_not_descend_into_case_scope() {
+        let q = Q::And(vec![Q::CaseScope(Box::new(substring("a")))]);
+        let mut seen = Vec::new();
+        q.map(&mut |q| {
+            seen.push(q.to_string());
+            q
+        });
+        assert_eq!(seen, [r#"substr:"a""#, r#"(and substr:"a")"#]);
+    }
+
+    #[test]
+    fn map_calls_f_once_for_unbound_type() {
+        let q = Q::Type(Type {
+            kind: ResultType::FileName,
+            child: TypeChild::Unbound,
+        });
+        let mut calls = 0;
+        q.map(&mut |q| {
+            calls += 1;
+            q
+        });
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn try_map_applies_fallible_rewrite() {
+        let q = Q::Not(Box::new(substring("a")));
+        let mapped: Result<Q, ()> = q.try_map(&mut |q| match q {
+            Q::Substring(_) => Ok(Q::Const(Const::MatchNothing)),
+            q => Ok(q),
+        });
+        assert_eq!(mapped.unwrap().to_string(), "(not FALSE)");
+    }
+
+    #[test]
+    fn try_map_stops_at_first_error() {
+        let q = Q::And(vec![substring("a"), substring("bad"), substring("c")]);
+        let mut visited = Vec::new();
+        let result = q.try_map(&mut |q| match q {
+            Q::Substring(s) if s.pattern == "bad" => Err("bad atom"),
+            q => {
+                visited.push(q.to_string());
+                Ok(q)
+            }
+        });
+        assert_eq!(result.unwrap_err(), "bad atom");
+        assert_eq!(visited, [r#"substr:"a""#]);
+    }
+
+    #[test]
+    fn try_map_descends_into_or_and_bound_type() {
+        let q = Q::Or(vec![Q::Type(Type {
+            kind: ResultType::Repo,
+            child: TypeChild::Bound(Box::new(substring("bad"))),
+        })]);
+        let result = q.try_map(&mut |q| match q {
+            Q::Substring(_) => Err(()),
+            q => Ok(q),
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn visit_atoms_visits_leaves_in_order() {
+        let q = Q::And(vec![
+            substring("a"),
+            Q::Or(vec![
+                Q::Not(Box::new(substring("b"))),
+                Q::Case(CaseMode::No),
+            ]),
+            Q::Type(Type {
+                kind: ResultType::Repo,
+                child: TypeChild::Bound(Box::new(substring("c"))),
+            }),
+        ]);
+        let mut atoms = Vec::new();
+        q.visit_atoms(&mut |atom| match atom {
+            Atom::Query(q) => atoms.push(q.to_string()),
+            Atom::UnboundTypeChild => atoms.push("nil".to_owned()),
+        });
+        assert_eq!(
+            atoms,
+            [r#"substr:"a""#, r#"substr:"b""#, "case:no", r#"substr:"c""#]
+        );
+    }
+
+    #[test]
+    fn visit_atoms_reports_unbound_type_child() {
+        let q = Q::Not(Box::new(Q::Type(Type {
+            kind: ResultType::Repo,
+            child: TypeChild::Unbound,
+        })));
+        let mut unbound = 0;
+        q.visit_atoms(&mut |atom| {
+            if let Atom::UnboundTypeChild = atom {
+                unbound += 1;
+            }
+        });
+        assert_eq!(unbound, 1);
+    }
+
+    #[test]
+    fn visit_atoms_treats_case_scope_as_atom() {
+        let q = Q::CaseScope(Box::new(Q::And(vec![substring("a"), substring("b")])));
+        let mut atoms = 0;
+        q.visit_atoms(&mut |_| atoms += 1);
+        assert_eq!(atoms, 1);
+    }
+}

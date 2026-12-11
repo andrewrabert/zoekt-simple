@@ -86,3 +86,125 @@ impl Modeline {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emacs_mode_declaration() {
+        assert_eq!(
+            Modeline::Emacs.language(b"# -*- mode: ruby -*-\nputs 1\n"),
+            ModelineLanguage::Declared("Ruby")
+        );
+    }
+
+    #[test]
+    fn emacs_mode_keyword_is_case_insensitive() {
+        assert_eq!(
+            Modeline::Emacs.language(b"/* -*- MODE: Python; tab-width: 4 -*- */"),
+            ModelineLanguage::Declared("Python")
+        );
+    }
+
+    #[test]
+    fn emacs_bare_modeline_names_the_mode() {
+        assert_eq!(
+            Modeline::Emacs.language(b"// -*- c++ -*-"),
+            ModelineLanguage::Declared("C++")
+        );
+    }
+
+    #[test]
+    fn emacs_mode_among_other_variables() {
+        assert_eq!(
+            Modeline::Emacs.language(b"-*- coding: utf-8; mode: perl; -*-"),
+            ModelineLanguage::Declared("Perl")
+        );
+    }
+
+    #[test]
+    fn emacs_modeline_after_other_lines() {
+        assert_eq!(
+            Modeline::Emacs.language(b"#!/bin/x\n# -*- mode: python -*-\nbody\n"),
+            ModelineLanguage::Declared("Python")
+        );
+    }
+
+    #[test]
+    fn emacs_unknown_or_missing_mode_is_undeclared() {
+        assert_eq!(
+            Modeline::Emacs.language(b"-*- mode: nosuchmode -*-"),
+            ModelineLanguage::Undeclared
+        );
+        assert_eq!(
+            Modeline::Emacs.language(b"no modeline here"),
+            ModelineLanguage::Undeclared
+        );
+        assert_eq!(Modeline::Emacs.language(b""), ModelineLanguage::Undeclared);
+    }
+
+    #[test]
+    fn vim_filetype_declaration() {
+        assert_eq!(
+            Modeline::Vim.language(b"# vim: set ft=python:\n"),
+            ModelineLanguage::Declared("Python")
+        );
+        assert_eq!(
+            Modeline::Vim.language(b"# vi: filetype=sh\n"),
+            ModelineLanguage::Declared("Shell")
+        );
+        assert_eq!(
+            Modeline::Vim.language(b"/* ex: syntax=ruby */"),
+            ModelineLanguage::Declared("Ruby")
+        );
+    }
+
+    #[test]
+    fn vim_versioned_modeline() {
+        assert_eq!(
+            Modeline::Vim.language(b"-- vim600: ft=lua\n"),
+            ModelineLanguage::Declared("Lua")
+        );
+    }
+
+    #[test]
+    fn vim_conflicting_settings_declare_nothing() {
+        assert_eq!(
+            Modeline::Vim.language(b"# vim: syntax=ruby ft=python\n"),
+            ModelineLanguage::Undeclared
+        );
+    }
+
+    #[test]
+    fn vim_repeated_agreeing_settings_declare_the_language() {
+        assert_eq!(
+            Modeline::Vim.language(b"# vim: syntax=ruby ft=ruby\n"),
+            ModelineLanguage::Declared("Ruby")
+        );
+    }
+
+    #[test]
+    fn vim_modeline_without_language_is_undeclared() {
+        assert_eq!(
+            Modeline::Vim.language(b"# vim: ts=4 sw=4\n"),
+            ModelineLanguage::Undeclared
+        );
+        assert_eq!(
+            Modeline::Vim.language(b"plain text\n"),
+            ModelineLanguage::Undeclared
+        );
+        assert_eq!(
+            Modeline::Vim.language(b"# vim: ft=nosuchlang\n"),
+            ModelineLanguage::Undeclared
+        );
+    }
+
+    #[test]
+    fn vim_keyword_must_start_a_word() {
+        assert_eq!(
+            Modeline::Vim.language(b"# envim: ft=python\n"),
+            ModelineLanguage::Undeclared
+        );
+    }
+}

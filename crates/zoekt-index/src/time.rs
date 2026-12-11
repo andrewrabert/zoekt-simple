@@ -55,3 +55,58 @@ impl From<chrono::DateTime<chrono::FixedOffset>> for Timestamp {
         Timestamp(datetime)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(rfc3339: &str) -> Timestamp {
+        Timestamp::from(DateTime::parse_from_rfc3339(rfc3339).expect("valid RFC 3339"))
+    }
+
+    #[test]
+    fn default_is_go_zero_time() {
+        let zero = Timestamp::default();
+        assert_eq!(zero.unix_seconds(), -62_135_596_800);
+        assert_eq!(zero.as_datetime().to_rfc3339(), "0001-01-01T00:00:00+00:00");
+        assert_eq!(zero.months_since_1970(), 0);
+    }
+
+    #[test]
+    fn keeps_the_recorded_offset() {
+        let stamp = at("2024-05-06T07:08:09+02:00");
+        assert_eq!(stamp.as_datetime().offset().local_minus_utc(), 7200);
+        assert_eq!(stamp.unix_seconds(), 1_714_972_089);
+    }
+
+    #[test]
+    fn counts_months_since_january_1970() {
+        assert_eq!(at("1970-01-01T00:00:00Z").months_since_1970(), 0);
+        assert_eq!(at("1970-02-01T00:00:00Z").months_since_1970(), 1);
+        assert_eq!(at("2000-03-15T12:00:00Z").months_since_1970(), 362);
+    }
+
+    #[test]
+    fn counts_months_in_the_timestamps_own_offset() {
+        // 2000-03-31T23:00 local is already April in UTC.
+        assert_eq!(at("2000-03-31T23:00:00-02:00").months_since_1970(), 362);
+    }
+
+    #[test]
+    fn instants_before_the_epoch_have_zero_months() {
+        assert_eq!(at("1969-12-31T23:59:59Z").months_since_1970(), 0);
+    }
+
+    #[test]
+    fn epoch_in_a_negative_offset_wraps_like_go() {
+        assert_eq!(
+            at("1969-12-31T19:00:00-05:00").months_since_1970(),
+            u16::MAX
+        );
+    }
+
+    #[test]
+    fn far_future_months_cap_at_u16_max() {
+        assert_eq!(at("9999-12-01T00:00:00Z").months_since_1970(), u16::MAX);
+    }
+}

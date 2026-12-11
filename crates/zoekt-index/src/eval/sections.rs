@@ -89,3 +89,146 @@ impl ByteSection {
         &data[self.start.0 as usize..end as usize]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sections(bounds: &[(u32, u32)]) -> DocSections {
+        DocSections::from(
+            bounds
+                .iter()
+                .map(|&(start, end)| ByteSection {
+                    start: ByteOffset(start),
+                    end: ByteOffset(end),
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    #[test]
+    fn match_inside_one_section_picks_it() {
+        let secs = sections(&[(0, 10), (10, 20), (30, 34)]);
+        assert_eq!(
+            secs.max_overlapping(ByteOffset(5), ByteLen(2)),
+            SectionOverlap::Section(SectionIndex(0))
+        );
+        assert_eq!(
+            secs.max_overlapping(ByteOffset(31), ByteLen(1)),
+            SectionOverlap::Section(SectionIndex(2))
+        );
+    }
+
+    #[test]
+    fn match_covering_a_whole_section_picks_it() {
+        let secs = sections(&[(0, 10), (10, 20), (30, 34)]);
+        assert_eq!(
+            secs.max_overlapping(ByteOffset(28), ByteLen(10)),
+            SectionOverlap::Section(SectionIndex(2))
+        );
+    }
+
+    #[test]
+    fn match_between_or_after_sections_is_outside() {
+        let secs = sections(&[(0, 10), (10, 20), (30, 34)]);
+        assert_eq!(
+            secs.max_overlapping(ByteOffset(20), ByteLen(5)),
+            SectionOverlap::Outside
+        );
+        assert_eq!(
+            secs.max_overlapping(ByteOffset(40), ByteLen(1)),
+            SectionOverlap::Outside
+        );
+    }
+
+    #[test]
+    fn document_without_sections_is_outside() {
+        assert_eq!(
+            DocSections::default().max_overlapping(ByteOffset(0), ByteLen(3)),
+            SectionOverlap::Outside
+        );
+    }
+
+    #[test]
+    fn match_straddling_two_sections_picks_the_larger_relative_overlap() {
+        let secs = sections(&[(0, 10), (10, 20)]);
+        assert_eq!(
+            secs.max_overlapping(ByteOffset(8), ByteLen(8)),
+            SectionOverlap::Section(SectionIndex(1))
+        );
+    }
+
+    #[test]
+    fn equal_relative_overlap_picks_the_first_section() {
+        let secs = sections(&[(0, 10), (10, 20)]);
+        assert_eq!(
+            secs.max_overlapping(ByteOffset(8), ByteLen(4)),
+            SectionOverlap::Section(SectionIndex(0))
+        );
+    }
+
+    #[test]
+    fn overlap_is_relative_to_section_size() {
+        // 2 of 10 bytes of the first section, 2 of 2 bytes of the second.
+        let secs = sections(&[(0, 10), (10, 12), (12, 100)]);
+        assert_eq!(
+            secs.max_overlapping(ByteOffset(8), ByteLen(10)),
+            SectionOverlap::Section(SectionIndex(1))
+        );
+    }
+
+    #[test]
+    fn empty_match_or_empty_section_does_not_overlap() {
+        assert_eq!(
+            sections(&[(0, 10)]).max_overlapping(ByteOffset(5), ByteLen(0)),
+            SectionOverlap::Outside
+        );
+        assert_eq!(
+            sections(&[(5, 5)]).max_overlapping(ByteOffset(4), ByteLen(2)),
+            SectionOverlap::Outside
+        );
+    }
+
+    #[test]
+    fn get_and_as_slice_expose_the_sections_in_order() {
+        let secs = sections(&[(1, 3), (4, 9)]);
+        assert_eq!(
+            secs.get(SectionIndex(1)),
+            ByteSection {
+                start: ByteOffset(4),
+                end: ByteOffset(9)
+            }
+        );
+        assert_eq!(secs.as_slice().len(), 2);
+        assert_eq!(secs.as_slice()[0].end, ByteOffset(3));
+    }
+
+    #[test]
+    fn clip_slices_the_section_from_the_data() {
+        let section = ByteSection {
+            start: ByteOffset(2),
+            end: ByteOffset(5),
+        };
+        assert_eq!(section.clip(b"abcdef"), b"cde");
+    }
+
+    #[test]
+    fn clip_cuts_a_section_running_past_the_data() {
+        let section = ByteSection {
+            start: ByteOffset(4),
+            end: ByteOffset(10),
+        };
+        assert_eq!(section.clip(b"abcdef"), b"ef");
+    }
+
+    #[test]
+    fn clip_of_a_section_starting_at_or_past_the_end_is_empty() {
+        for start in [6, 10] {
+            let section = ByteSection {
+                start: ByteOffset(start),
+                end: ByteOffset(start + 2),
+            };
+            assert_eq!(section.clip(b"abcdef"), b"");
+        }
+    }
+}

@@ -72,3 +72,73 @@ impl NgramFrequencies {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::ngram::Ngram;
+
+    /// The pattern's ngrams sorted as callers sort them, with the frequency
+    /// of the ngram at each pattern position.
+    fn frequencies(pattern: &str, by_index: &[u32]) -> NgramFrequencies {
+        let mut offsets = Ngram::split(pattern.as_bytes());
+        offsets.sort();
+        let frequencies = offsets
+            .iter()
+            .map(|offset| by_index[offset.index])
+            .collect();
+        NgramFrequencies::new(offsets, frequencies)
+    }
+
+    fn picked(frequencies: &NgramFrequencies) -> (String, usize, String, usize) {
+        let (first, last) = frequencies.selective();
+        (
+            first.ngram.to_string(),
+            first.index,
+            last.ngram.to_string(),
+            last.index,
+        )
+    }
+
+    #[test]
+    fn picks_the_two_rarest_ngrams_in_pattern_order() {
+        assert_eq!(
+            picked(&frequencies("abcdefg", &[1, 9, 9, 9, 1])),
+            ("abc".to_owned(), 0, "efg".to_owned(), 4)
+        );
+    }
+
+    #[test]
+    fn moves_overlapping_picks_apart() {
+        assert_eq!(
+            picked(&frequencies("abcdef", &[10, 1, 1, 10])),
+            ("abc".to_owned(), 0, "def".to_owned(), 3)
+        );
+    }
+
+    #[test]
+    fn single_ngram_pattern_picks_it_twice() {
+        assert_eq!(
+            picked(&frequencies("abc", &[5])),
+            ("abc".to_owned(), 0, "abc".to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn short_overlapping_pattern_clamps_to_its_last_ngram() {
+        assert_eq!(
+            picked(&frequencies("abcd", &[3, 1])),
+            ("abc".to_owned(), 0, "bcd".to_owned(), 1)
+        );
+    }
+
+    #[test]
+    fn maps_positions_through_sorted_ngram_order() {
+        // Sorted order ("abz", "bza", "zab") differs from pattern order.
+        assert_eq!(
+            picked(&frequencies("zabza", &[1, 7, 1])),
+            ("zab".to_owned(), 0, "bza".to_owned(), 2)
+        );
+    }
+}

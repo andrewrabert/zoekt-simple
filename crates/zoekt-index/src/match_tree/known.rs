@@ -41,3 +41,39 @@ impl Known {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrecorded_node_is_pending() {
+        assert_eq!(Known::default().get(NodeId::default()), Verdict::Pending);
+    }
+
+    #[test]
+    fn found_and_not_found_are_remembered_per_node() {
+        let mut known = Known::default();
+        let first = NodeId::default();
+        let second = first.next();
+        known.record(first, MatchState::Found);
+        known.record(second, MatchState::NotFound);
+        assert_eq!(known.get(first), Verdict::Decided(Decision::Found));
+        assert_eq!(known.get(second), Verdict::Decided(Decision::NotFound));
+        assert_eq!(known.get(second.next()), Verdict::Pending);
+    }
+
+    #[test]
+    fn needing_higher_cost_decides_nothing() {
+        let mut known = Known::default();
+        known.record(NodeId::default(), MatchState::NeedsHigherCost);
+        assert_eq!(known.get(NodeId::default()), Verdict::Pending);
+
+        known.record(NodeId::default(), MatchState::Found);
+        known.record(NodeId::default(), MatchState::NeedsHigherCost);
+        assert_eq!(
+            known.get(NodeId::default()),
+            Verdict::Decided(Decision::Found)
+        );
+    }
+}

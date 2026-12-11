@@ -304,4 +304,177 @@ mod tests {
         assert_eq!(tombstones.check(b"a/b.go\xff"), FileLiveness::Live);
         assert!(FileTombstones::default().is_empty());
     }
+
+    use crate::document::{Document, DocumentContent, Indexability, ShardDocument};
+    use crate::file_match::FileName;
+    use crate::go_vec::GoVec;
+    use crate::repository::{BranchName, CommitId, RepositoryBranch};
+    use crate::shard::json::RepositoryJson;
+    use crate::shard::shard_builder::ShardBuilder;
+
+    fn repository(name: &str) -> Repository {
+        Repository {
+            name: RepoName(name.to_owned()),
+            branches: GoVec(vec![RepositoryBranch {
+                name: BranchName("main".to_owned()),
+                version: CommitId("c0ffee".to_owned()),
+            }]),
+            ..Repository::default()
+        }
+    }
+
+    fn write_shard(dir: &Path, repository: Repository, id: &str) -> PathBuf {
+        let mut builder =
+            ShardBuilder::new(repository, Timestamp::default(), ShardId(id.to_owned()))
+                .expect("valid repository");
+        builder
+            .add(ShardDocument::classify(
+                Document {
+                    name: FileName::from(b"a.go".to_vec()),
+                    sub_repo_path: crate::repository::SubRepoPath::default(),
+                    branches: vec![BranchName("main".to_owned())],
+                    content: DocumentContent::Bytes(b"package a\n".to_vec()),
+                },
+                Indexability::Indexable,
+            ))
+            .expect("adds document");
+        let path = dir.join("shard.zoekt");
+        builder
+            .write(fs::File::create(&path).expect("creates shard"))
+            .expect("writes shard");
+        path
+    }
+
+    #[test]
+    fn formats_ids_as_base32hex_like_xid() {
+        let id = Xid([
+            0x4d, 0x88, 0xe1, 0x5b, 0x60, 0xf4, 0x86, 0xe4, 0x28, 0x41, 0x2d, 0xc9,
+        ]);
+        assert_eq!(
+            ShardId::from(id),
+            ShardId("9m4e2mr0ui3e8a215n4g".to_owned())
+        );
+        assert_eq!(
+            ShardId::from(Xid([0; 12])),
+            ShardId("00000000000000000000".to_owned())
+        );
+        assert_eq!(
+            ShardId::from(Xid([0xff; 12])),
+            ShardId("vvvvvvvvvvvvvvvvvvvg".to_owned())
+        );
+    }
+
+    #[test]
+    fn backfills_ids_from_the_crc64_of_the_repository_name() {
+        assert_eq!(
+            Xid::backfill(&RepoName("123456789".to_owned())),
+            Xid([0, 0, 0, 0, 0x99, 0x5d, 0xc9, 0xbb, 0xdf, 0x19, 0x39, 0xfa])
+        );
+        assert_eq!(
+            ShardId::from(Xid::backfill(&RepoName("repo".to_owned()))),
+            ShardId("00000046r4b0rrasgtgg".to_owned())
+        );
+    }
+
+    #[test]
+    fn new_ids_start_with_the_time_and_differ() {
+        let time = Timestamp::from(
+            chrono::DateTime::parse_from_rfc3339("2024-01-02T03:04:05Z").expect("valid time"),
+        );
+        let first = Xid::new(&time);
+        let second = Xid::new(&time);
+        assert_eq!(first.0[..4], 1_704_164_645_u32.to_be_bytes());
+        assert_eq!(first.0[..9], second.0[..9]);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn reads_metadata_of_a_written_shard() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(dir.path(), repository("repo"), "my-id");
+        let metadata = ShardMetadata::read(&path).expect("reads");
+        assert_eq!(metadata.index.index_format_version, INDEX_FORMAT_VERSION);
+        assert_eq!(metadata.index.index_feature_version, FEATURE_VERSION);
+        assert_eq!(metadata.index.id, ShardId("my-id".to_owned()));
+        let names: Vec<&RepoName> = metadata.repositories().map(|repo| &repo.name).collect();
+        assert_eq!(names, [&RepoName("repo".to_owned())]);
+        assert!(metadata.repositories[0].file_tombstones.is_empty());
+    }
+
+    #[test]
+    fn backfills_a_missing_shard_id() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(dir.path(), repository("repo"), "");
+        let metadata = ShardMetadata::read(&path).expect("reads");
+        assert_eq!(
+            metadata.index.id,
+            ShardId("00000046r4b0rrasgtgg".to_owned())
+        );
+    }
+
+    #[test]
+    fn finds_live_repositories_by_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(dir.path(), repository("repo"), "id");
+        let metadata = ShardMetadata::read(&path).expect("reads");
+        assert!(matches!(
+            metadata.alive_named(&RepoName("repo".to_owned())),
+            Liveness::Alive(repo) if repo.name.0 == "repo"
+        ));
+        assert!(matches!(
+            metadata.alive_named(&RepoName("other".to_owned())),
+            Liveness::Missing
+        ));
+    }
+
+    #[test]
+    fn tombstoned_repositories_are_not_alive() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut tombstoned = repository("repo");
+        tombstoned.tombstone = Tombstone::Tombstoned;
+        let path = write_shard(dir.path(), tombstoned, "id");
+        let metadata = ShardMetadata::read(&path).expect("reads");
+        assert_eq!(metadata.repositories().count(), 1);
+        assert!(matches!(
+            metadata.alive_named(&RepoName("repo".to_owned())),
+            Liveness::Missing
+        ));
+    }
+
+    #[test]
+    fn meta_sidecar_replaces_the_repository_section() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(dir.path(), repository("repo"), "id");
+        let mut json =
+            serde_json::to_value(RepositoryJson::from(&repository("renamed"))).expect("encodes");
+        json["FileTombstones"] = serde_json::json!({ "a.go": {} });
+        fs::write(dir.path().join("shard.zoekt.meta"), json.to_string()).expect("writes meta");
+        let metadata = ShardMetadata::read(&path).expect("reads");
+        let names: Vec<&RepoName> = metadata.repositories().map(|repo| &repo.name).collect();
+        assert_eq!(names, [&RepoName("renamed".to_owned())]);
+        assert_eq!(
+            metadata.repositories[0].file_tombstones.check(b"a.go"),
+            FileLiveness::Tombstoned
+        );
+    }
+
+    #[test]
+    fn unreadable_meta_sidecar_is_an_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_shard(dir.path(), repository("repo"), "id");
+        fs::create_dir(dir.path().join("shard.zoekt.meta")).expect("creates directory");
+        assert!(matches!(
+            ShardMetadata::read(&path),
+            Err(LoadError::MetaFile(_))
+        ));
+    }
+
+    #[test]
+    fn missing_shard_is_an_io_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert!(matches!(
+            ShardMetadata::read(&dir.path().join("absent.zoekt")),
+            Err(LoadError::Io(error)) if error.kind() == io::ErrorKind::NotFound
+        ));
+    }
 }

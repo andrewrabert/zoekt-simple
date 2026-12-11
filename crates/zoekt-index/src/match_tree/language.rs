@@ -50,3 +50,45 @@ impl<'s> LanguageMatchTree<'s> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zoekt_lang::{Language, LanguageLookup};
+
+    use crate::match_tree::tests::{document, shard};
+
+    fn go() -> Language {
+        match Language::resolve("Go") {
+            LanguageLookup::Known(language) => language,
+            LanguageLookup::Unknown => panic!("Go is a known language"),
+        }
+    }
+
+    #[test]
+    fn walks_the_documents_of_the_language() {
+        let (_dir, shard) = shard(vec![
+            document("main.go", "package main\n", &["main"]),
+            document("notes.txt", "plain text\n", &["main"]),
+            document("lib.go", "package lib\n", &["main"]),
+        ]);
+        let mut tree = LanguageMatchTree::new(&shard, go());
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(0)));
+        tree.prepare(DocId(0));
+        assert_eq!(tree.next_doc(), NextDoc::At(DocId(2)));
+        tree.prepare(DocId(2));
+        assert_eq!(tree.next_doc(), NextDoc::End);
+    }
+
+    #[test]
+    fn matches_only_documents_of_the_language() {
+        let (_dir, shard) = shard(vec![
+            document("main.go", "package main\n", &["main"]),
+            document("notes.txt", "plain text\n", &["main"]),
+        ]);
+        let tree = LanguageMatchTree::new(&shard, go());
+        assert_eq!(tree.matches(DocId(0)), MatchState::Found);
+        assert_eq!(tree.matches(DocId(1)), MatchState::NotFound);
+    }
+}

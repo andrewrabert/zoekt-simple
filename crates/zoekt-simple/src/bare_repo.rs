@@ -202,3 +202,246 @@ impl std::fmt::Display for RepoFilePath {
         f.write_str(&self.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bare repository whose HEAD commit holds README.md, src/main.rs and
+    /// a link symlink to README.md.
+    fn committed_repo(dir: &Path) -> BareRepo {
+        let repo = gix::init_bare(dir).unwrap();
+        let blob = |bytes: &[u8]| repo.write_blob(bytes).unwrap().detach();
+        let entry = |mode: gix::objs::tree::EntryKind, name: &str, oid| gix::objs::tree::Entry {
+            mode: mode.into(),
+            filename: name.into(),
+            oid,
+        };
+        let src = repo
+            .write_object(gix::objs::Tree {
+                entries: vec![entry(
+                    gix::objs::tree::EntryKind::Blob,
+                    "main.rs",
+                    blob(b"fn main() {}\n"),
+                )],
+            })
+            .unwrap()
+            .detach();
+        let root = repo
+            .write_object(gix::objs::Tree {
+                entries: vec![
+                    entry(
+                        gix::objs::tree::EntryKind::Blob,
+                        "README.md",
+                        blob(b"# hi\nthere\n"),
+                    ),
+                    entry(gix::objs::tree::EntryKind::Link, "link", blob(b"README.md")),
+                    entry(gix::objs::tree::EntryKind::Tree, "src", src),
+                ],
+            })
+            .unwrap()
+            .detach();
+        let signature = gix::actor::SignatureRef {
+            name: "tester".into(),
+            email: "tester@example.com".into(),
+            time: "1700000000 +0000",
+        };
+        repo.commit_as(
+            signature,
+            signature,
+            "HEAD",
+            "initial",
+            root,
+            Vec::<gix::ObjectId>::new(),
+        )
+        .unwrap();
+        BareRepo::at(zoekt_git::GitDir::from(dir.to_path_buf()))
+    }
+
+    fn write_ref(dir: &Path, name: &str) {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "0123456789012345678901234567890123456789\n").unwrap();
+    }
+
+    #[test]
+    fn repo_file_path_displays_as_given() {
+        let path = RepoFilePath::from("src/main.rs".to_owned());
+        assert_eq!(path.as_str(), "src/main.rs");
+        assert_eq!(path.to_string(), "src/main.rs");
+    }
+
+    #[test]
+    fn reads_a_file_from_the_head_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = committed_repo(&temp.path().join("r.git"));
+        let content = repo
+            .head_file(&RepoFilePath::from("README.md".to_owned()))
+            .unwrap();
+        assert_eq!(content.as_bytes(), b"# hi\nthere\n");
+        let nested = repo
+            .head_file(&RepoFilePath::from("src/main.rs".to_owned()))
+            .unwrap();
+        assert_eq!(nested.as_bytes(), b"fn main() {}\n");
+    }
+
+    #[test]
+    fn a_symlink_reads_as_its_target_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = committed_repo(&temp.path().join("r.git"));
+        let content = repo
+            .head_file(&RepoFilePath::from("link".to_owned()))
+            .unwrap();
+        assert_eq!(content.as_bytes(), b"README.md");
+    }
+
+    #[test]
+    fn directories_and_missing_files_are_not_found() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = committed_repo(&temp.path().join("r.git"));
+        for path in ["src", "missing.txt", "src/missing.rs"] {
+            let err = repo
+                .head_file(&RepoFilePath::from(path.to_owned()))
+                .unwrap_err();
+            assert!(
+                matches!(&err, BareRepoError::FileNotFound(p) if p.as_str() == path),
+                "{path}: {err:?}"
+            );
+            assert_eq!(err.to_string(), format!("file {path} not found"));
+        }
+    }
+
+    #[test]
+    fn missing_repository_directory_does_not_exist() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("absent.git");
+        let repo = BareRepo::at(zoekt_git::GitDir::from(dir.clone()));
+        let err = repo
+            .head_file(&RepoFilePath::from("README.md".to_owned()))
+            .unwrap_err();
+        assert!(
+            matches!(&err, BareRepoError::RepositoryMissing(p) if *p == dir),
+            "{err:?}"
+        );
+        assert_eq!(
+            err.to_string(),
+            format!("repository {} does not exist", dir.display())
+        );
+        assert!(matches!(
+            repo.branches_and_tags(),
+            Err(BareRepoError::RepositoryMissing(_))
+        ));
+    }
+
+    #[test]
+    fn a_directory_that_is_not_a_repository_fails_to_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = BareRepo::at(zoekt_git::GitDir::from(temp.path().to_path_buf()));
+        let err = repo
+            .head_file(&RepoFilePath::from("README.md".to_owned()))
+            .unwrap_err();
+        assert!(matches!(err, BareRepoError::Open { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn unborn_head_has_no_files() {
+        let temp = tempfile::tempdir().unwrap();
+        gix::init_bare(temp.path()).unwrap();
+        let repo = BareRepo::at(zoekt_git::GitDir::from(temp.path().to_path_buf()));
+        let err = repo
+            .head_file(&RepoFilePath::from("README.md".to_owned()))
+            .unwrap_err();
+        assert!(matches!(err, BareRepoError::HeadUnborn), "{err:?}");
+        assert_eq!(err.to_string(), "HEAD reference not found");
+    }
+
+    #[test]
+    fn exposes_the_directory_it_was_opened_at() {
+        let dir = zoekt_git::GitDir::from(PathBuf::from("/data/repos/h/o/r.git"));
+        assert_eq!(BareRepo::at(dir.clone()).dir(), &dir);
+    }
+
+    #[test]
+    fn a_fresh_repository_has_no_branches_or_tags() {
+        let temp = tempfile::tempdir().unwrap();
+        gix::init_bare(temp.path()).unwrap();
+        let repo = BareRepo::at(zoekt_git::GitDir::from(temp.path().to_path_buf()));
+        assert_eq!(repo.branches_and_tags().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn lists_loose_branches_then_tags_in_sorted_depth_first_order() {
+        let temp = tempfile::tempdir().unwrap();
+        gix::init_bare(temp.path()).unwrap();
+        for name in [
+            "refs/tags/v1",
+            "refs/heads/main",
+            "refs/heads/feature-x",
+            "refs/heads/feature/one",
+            "refs/remotes/origin/main",
+            "refs/notes/commits",
+        ] {
+            write_ref(temp.path(), name);
+        }
+        let repo = BareRepo::at(zoekt_git::GitDir::from(temp.path().to_path_buf()));
+        let names: Vec<String> = repo
+            .branches_and_tags()
+            .unwrap()
+            .into_iter()
+            .map(|name| name.0)
+            .collect();
+        // Directory "feature" sorts before file "feature-x", as Go's ReadDir.
+        assert_eq!(names, ["feature/one", "feature-x", "main", "v1"]);
+    }
+
+    #[test]
+    fn packed_refs_follow_loose_refs_without_duplicates() {
+        let temp = tempfile::tempdir().unwrap();
+        gix::init_bare(temp.path()).unwrap();
+        write_ref(temp.path(), "refs/heads/main");
+        std::fs::write(
+            temp.path().join("packed-refs"),
+            "# pack-refs with: peeled fully-peeled sorted\n\
+             1111111111111111111111111111111111111111 refs/heads/main\n\
+             2222222222222222222222222222222222222222 refs/heads/old\n\
+             3333333333333333333333333333333333333333 refs/tags/v0.1\n\
+             ^4444444444444444444444444444444444444444\n\
+             5555555555555555555555555555555555555555 refs/remotes/origin/x\n\
+             \n",
+        )
+        .unwrap();
+        let repo = BareRepo::at(zoekt_git::GitDir::from(temp.path().to_path_buf()));
+        let names: Vec<String> = repo
+            .branches_and_tags()
+            .unwrap()
+            .into_iter()
+            .map(|name| name.0)
+            .collect();
+        assert_eq!(names, ["main", "old", "v0.1"]);
+    }
+
+    #[test]
+    fn an_empty_loose_ref_file_is_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        gix::init_bare(temp.path()).unwrap();
+        std::fs::write(temp.path().join("refs/heads/broken"), "").unwrap();
+        let repo = BareRepo::at(zoekt_git::GitDir::from(temp.path().to_path_buf()));
+        let err = repo.branches_and_tags().unwrap_err();
+        assert!(matches!(err, BareRepoError::References(_)), "{err:?}");
+        assert_eq!(err.to_string(), "reference file refs/heads/broken is empty");
+    }
+
+    #[test]
+    fn a_malformed_packed_refs_line_is_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        gix::init_bare(temp.path()).unwrap();
+        std::fs::write(
+            temp.path().join("packed-refs"),
+            "1111111111111111111111111111111111111111 refs/heads/a extra\n",
+        )
+        .unwrap();
+        let repo = BareRepo::at(zoekt_git::GitDir::from(temp.path().to_path_buf()));
+        let err = repo.branches_and_tags().unwrap_err();
+        assert_eq!(err.to_string(), "malformed packed-refs line");
+    }
+}

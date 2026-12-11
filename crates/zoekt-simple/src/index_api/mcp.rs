@@ -366,3 +366,304 @@ impl From<&GetFileToolArgs> for RepoPath {
         RepoPath::from(format!("{}/{}", args.hostname, args.repo))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use rmcp::ServerHandler as _;
+
+    use super::*;
+    use crate::clean_path::CleanPath;
+
+    fn search_input(json: serde_json::Value) -> SearchToolInput {
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn get_file_input(json: serde_json::Value) -> GetFileToolInput {
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// A server over an empty index directory and the given repos directory.
+    fn server(
+        index: &std::path::Path,
+        repos: &std::path::Path,
+        instructions: &McpInstructions,
+    ) -> ZoektMcp {
+        let searcher = Arc::new(zoekt_index::DirectorySearcher::new(
+            zoekt_index::IndexDir::from(index.to_path_buf()),
+        ));
+        let repos_dir =
+            ReposDir::from(std::iter::once(repos.to_str().unwrap()).collect::<CleanPath>());
+        ZoektMcp::new(searcher, repos_dir, instructions)
+    }
+
+    /// The single text block of a tool result and whether it is an error.
+    fn outcome(result: &CallToolResult) -> (bool, String) {
+        assert_eq!(result.content.len(), 1);
+        let block = serde_json::to_value(&result.content[0]).unwrap();
+        (
+            result.is_error == Some(true),
+            block["text"].as_str().unwrap().to_owned(),
+        )
+    }
+
+    #[test]
+    fn search_arguments_take_go_defaults() {
+        let args = SearchToolArgs::from(search_input(serde_json::json!({"query": "needle"})));
+        assert_eq!(
+            args,
+            SearchToolArgs {
+                query: "needle".to_owned(),
+                max_results: zoekt_index::DocLimit(50),
+                output_mode: OutputMode::Lines,
+                context_lines: zoekt_index::ContextLines(0),
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_search_arguments_are_kept() {
+        let args = SearchToolArgs::from(search_input(serde_json::json!({
+            "query": "r:core",
+            "max_results": -1,
+            "output_mode": "repos_detail",
+            "context_lines": 3,
+        })));
+        assert_eq!(args.max_results, zoekt_index::DocLimit(-1));
+        assert_eq!(args.output_mode, OutputMode::ReposDetail);
+        assert_eq!(args.context_lines, zoekt_index::ContextLines(3));
+        let unknown = SearchToolArgs::from(search_input(serde_json::json!({
+            "query": "x",
+            "output_mode": "table",
+        })));
+        assert_eq!(unknown.output_mode, OutputMode::Unrecognized);
+    }
+
+    #[test]
+    fn search_input_requires_a_query_and_rejects_unknown_properties() {
+        for json in [
+            serde_json::json!({}),
+            serde_json::json!({"query": "x", "limit": 5}),
+            serde_json::json!({"query": "x", "max_results": "5"}),
+        ] {
+            assert!(
+                serde_json::from_value::<SearchToolInput>(json.clone()).is_err(),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn get_file_arguments_name_the_repository_under_its_host() {
+        let args = GetFileToolArgs::from(get_file_input(serde_json::json!({
+            "hostname": "github.com",
+            "repo": "org/repo",
+            "path": "src/lib.rs",
+            "offset": 2,
+            "limit": 3,
+        })));
+        assert_eq!(args.path, RepoFilePath::from("src/lib.rs".to_owned()));
+        assert_eq!(args.window, LineWindow::new(2, 3));
+        assert_eq!(
+            RepoPath::from(&args),
+            RepoPath::from("github.com/org/repo".to_owned())
+        );
+    }
+
+    #[test]
+    fn get_file_input_requires_host_repo_and_path() {
+        for json in [
+            serde_json::json!({"repo": "o/r", "path": "p"}),
+            serde_json::json!({"hostname": "h", "path": "p"}),
+            serde_json::json!({"hostname": "h", "repo": "o/r"}),
+            serde_json::json!({"hostname": "h", "repo": "o/r", "path": "p", "extra": 1}),
+        ] {
+            assert!(
+                serde_json::from_value::<GetFileToolInput>(json.clone()).is_err(),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn advertises_go_sdk_capabilities_and_base_instructions() {
+        let temp = tempfile::tempdir().unwrap();
+        let mcp = server(temp.path(), temp.path(), &McpInstructions::Base);
+        let info = mcp.get_info();
+        assert_eq!(info.server_info.name, "zoekt");
+        assert_eq!(info.server_info.version, "1.0.0");
+        assert_eq!(info.instructions.as_deref(), Some(BASE_INSTRUCTIONS));
+        assert!(info.capabilities.tools.is_some());
+        assert!(info.capabilities.logging.is_some());
+    }
+
+    #[test]
+    fn extra_instructions_follow_the_base_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let mcp = server(
+            temp.path(),
+            temp.path(),
+            &McpInstructions::resolve("Prefer r:core.", std::path::Path::new("")).unwrap(),
+        );
+        assert_eq!(
+            mcp.get_info().instructions,
+            Some(format!("{BASE_INSTRUCTIONS}\n\nPrefer r:core."))
+        );
+    }
+
+    #[test]
+    fn tool_schemas_match_go_without_a_dialect() {
+        let temp = tempfile::tempdir().unwrap();
+        let mcp = server(temp.path(), temp.path(), &McpInstructions::Base);
+        let mut names: Vec<&str> = mcp
+            .tool_router
+            .map
+            .keys()
+            .map(|name| name.as_ref())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["get_file", "search"]);
+        for route in mcp.tool_router.map.values() {
+            assert!(!route.attr.input_schema.contains_key("$schema"));
+            assert_eq!(route.attr.input_schema["additionalProperties"], false);
+        }
+        let get_file = &mcp.tool_router.map["get_file"].attr.input_schema;
+        assert_eq!(
+            get_file["required"],
+            serde_json::json!(["hostname", "repo", "path"])
+        );
+        let search = &mcp.tool_router.map["search"].attr.input_schema;
+        assert_eq!(search["required"], serde_json::json!(["query"]));
+        assert_eq!(search["properties"]["max_results"]["type"], "integer");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unparsable_query_is_a_tool_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let mcp = server(temp.path(), temp.path(), &McpInstructions::Base);
+        let result = mcp
+            .search(Parameters(search_input(serde_json::json!({"query": "("}))))
+            .await;
+        let (is_error, text) = outcome(&result);
+        assert!(is_error);
+        assert!(text.starts_with("invalid query: "), "{text}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn searching_an_empty_index_returns_an_empty_page() {
+        let temp = tempfile::tempdir().unwrap();
+        let mcp = server(temp.path(), temp.path(), &McpInstructions::Base);
+        let lines = mcp
+            .search(Parameters(search_input(
+                serde_json::json!({"query": "needle"}),
+            )))
+            .await;
+        assert_eq!(
+            outcome(&lines),
+            (
+                false,
+                r#"{"results":{},"returned":0,"total_matches":0,"truncated":false}"#.to_owned()
+            )
+        );
+        let files = mcp
+            .search(Parameters(search_input(
+                serde_json::json!({"query": "needle", "output_mode": "files"}),
+            )))
+            .await;
+        assert_eq!(
+            outcome(&files),
+            (
+                false,
+                r#"{"results":[],"returned":0,"total_matches":0,"truncated":false}"#.to_owned()
+            )
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn listing_an_empty_index_returns_no_repositories() {
+        let temp = tempfile::tempdir().unwrap();
+        let mcp = server(temp.path(), temp.path(), &McpInstructions::Base);
+        for json in [
+            serde_json::json!({"query": "r:core"}),
+            serde_json::json!({"query": "needle", "output_mode": "repos"}),
+            serde_json::json!({"query": "needle", "output_mode": "repos_detail"}),
+        ] {
+            let result = mcp.search(Parameters(search_input(json.clone()))).await;
+            assert_eq!(
+                outcome(&result),
+                (
+                    false,
+                    r#"{"results":[],"returned":0,"total_matches":0,"truncated":false}"#.to_owned()
+                ),
+                "{json}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn get_file_of_a_missing_repository_is_a_tool_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let mcp = server(temp.path(), temp.path(), &McpInstructions::Base);
+        let result = mcp
+            .get_file(Parameters(get_file_input(serde_json::json!({
+                "hostname": "github.com",
+                "repo": "o/r",
+                "path": "README.md",
+            }))))
+            .await;
+        let (is_error, text) = outcome(&result);
+        assert!(is_error);
+        assert_eq!(
+            text,
+            format!(
+                "get file: repository {}/github.com/o/r.git does not exist",
+                temp.path().display()
+            )
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn get_file_returns_the_requested_lines_as_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = gix::init_bare(temp.path().join("github.com/o/r.git")).unwrap();
+        let blob = repo
+            .write_blob(b"one\ntwo\xff\nthree\nfour\n")
+            .unwrap()
+            .detach();
+        let tree = repo
+            .write_object(gix::objs::Tree {
+                entries: vec![gix::objs::tree::Entry {
+                    mode: gix::objs::tree::EntryKind::Blob.into(),
+                    filename: "notes.txt".into(),
+                    oid: blob,
+                }],
+            })
+            .unwrap()
+            .detach();
+        let signature = gix::actor::SignatureRef {
+            name: "t".into(),
+            email: "t@example.com".into(),
+            time: "0 +0000",
+        };
+        repo.commit_as(
+            signature,
+            signature,
+            "HEAD",
+            "c",
+            tree,
+            Vec::<gix::ObjectId>::new(),
+        )
+        .unwrap();
+
+        let mcp = server(temp.path(), temp.path(), &McpInstructions::Base);
+        let result = mcp
+            .get_file(Parameters(get_file_input(serde_json::json!({
+                "hostname": "github.com",
+                "repo": "o/r",
+                "path": "notes.txt",
+                "offset": 1,
+                "limit": 2,
+            }))))
+            .await;
+        assert_eq!(outcome(&result), (false, "two\u{FFFD}\nthree\n".to_owned()));
+    }
+}

@@ -532,3 +532,294 @@ fn go_parse_float(value: &str) -> f64 {
         Err(_) => 0.0,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repository(json: &str) -> Repository {
+        Repository::try_from(serde_json::from_str::<RepositoryJson>(json).expect("decodes"))
+            .expect("valid times")
+    }
+
+    fn at(rfc3339: &str) -> Timestamp {
+        Timestamp::from(DateTime::parse_from_rfc3339(rfc3339).expect("valid RFC 3339"))
+    }
+
+    #[test]
+    fn writes_times_like_go() {
+        assert_eq!(
+            JsonTime::from(&Timestamp::default()),
+            JsonTime("0001-01-01T00:00:00Z".to_owned())
+        );
+        assert_eq!(
+            JsonTime::from(&at("2024-05-06T07:08:09.500+02:00")),
+            JsonTime("2024-05-06T07:08:09.5+02:00".to_owned())
+        );
+        assert_eq!(
+            JsonTime::from(&at("2024-05-06T07:08:09.000000001-09:30")),
+            JsonTime("2024-05-06T07:08:09.000000001-09:30".to_owned())
+        );
+    }
+
+    #[test]
+    fn reads_times_back_with_their_offset() {
+        let time = Timestamp::try_from(JsonTime("2024-05-06T07:08:09.5+02:00".to_owned()))
+            .expect("parses");
+        assert_eq!(time, at("2024-05-06T07:08:09.500+02:00"));
+        assert_eq!(time.as_datetime().offset().local_minus_utc(), 7200);
+    }
+
+    #[test]
+    fn rejects_times_that_are_not_rfc3339() {
+        let error = Timestamp::try_from(JsonTime("yesterday".to_owned())).expect_err("invalid");
+        assert_eq!(error.to_string(), "parse time \"yesterday\"");
+    }
+
+    #[test]
+    fn decodes_null_and_missing_fields_as_empty() {
+        let repo = repository(
+            r#"{"Name":"r","Metadata":null,"SubRepoMap":null,"Branches":null,"RawConfig":null}"#,
+        );
+        assert_eq!(repo.name, RepoName("r".to_owned()));
+        assert_eq!(repo.metadata, RepoMetadata::Unset);
+        assert!(repo.sub_repo_map.is_empty());
+        assert!(repo.branches.is_empty());
+        assert!(repo.raw_config.is_empty());
+        assert_eq!(repo.latest_commit_date, Timestamp::default());
+        assert_eq!(repo.skipped_files, SkippedFiles::default());
+    }
+
+    #[test]
+    fn decodes_repository_fields() {
+        let repo = repository(
+            r#"{"TenantID":3,"ID":42,"Name":"r","URL":"https://x/r","Metadata":{"k":"v"},
+                "Branches":[{"Name":"main","Version":"abc"}],
+                "SubRepoMap":{"lib":{"Name":"lib","Branches":null}},
+                "Rank":9,"HasSymbols":true,"Tombstone":true,
+                "LatestCommitDate":"2020-01-01T00:00:00Z",
+                "SkippedFiles":{"Binary":{"Total":2,"DefaultBranch":1}}}"#,
+        );
+        assert_eq!(repo.tenant_id, TenantId(3));
+        assert_eq!(u32::from(repo.id), 42);
+        assert_eq!(repo.url, RepoUrl("https://x/r".to_owned()));
+        assert_eq!(
+            repo.metadata,
+            RepoMetadata::Entries(BTreeMap::from([("k".to_owned(), "v".to_owned())]))
+        );
+        assert_eq!(
+            repo.branches.0,
+            [RepositoryBranch {
+                name: BranchName("main".to_owned()),
+                version: CommitId("abc".to_owned()),
+            }]
+        );
+        assert_eq!(
+            repo.sub_repo_map[&SubRepoPath("lib".to_owned())].name,
+            RepoName("lib".to_owned())
+        );
+        assert_eq!(repo.rank, Rank(9));
+        assert_eq!(repo.has_symbols, SymbolIndex::Indexed);
+        assert_eq!(repo.tombstone, Tombstone::Tombstoned);
+        assert_eq!(repo.latest_commit_date, at("2020-01-01T00:00:00Z"));
+        assert_eq!(
+            repo.skipped_files.binary,
+            SkippedFileCount {
+                total: 2,
+                default_branch: 1
+            }
+        );
+    }
+
+    #[test]
+    fn older_shards_take_id_and_tenant_from_raw_config() {
+        let repo = repository(r#"{"RawConfig":{"repoid":"17","tenantID":"5"}}"#);
+        assert_eq!(u32::from(repo.id), 17);
+        assert_eq!(repo.tenant_id, TenantId(5));
+    }
+
+    #[test]
+    fn stored_id_and_tenant_win_over_raw_config() {
+        let repo =
+            repository(r#"{"ID":1,"TenantID":2,"RawConfig":{"repoid":"17","tenantID":"5"}}"#);
+        assert_eq!(u32::from(repo.id), 1);
+        assert_eq!(repo.tenant_id, TenantId(2));
+    }
+
+    #[test]
+    fn ranks_by_latest_commit_date_when_raw_config_has_one() {
+        let repo = repository(
+            r#"{"Rank":3,"LatestCommitDate":"1971-02-01T00:00:00Z","RawConfig":{"latestCommitDate":"x","priority":"100"}}"#,
+        );
+        assert_eq!(repo.rank, Rank(13));
+        assert_eq!(repo.priority, 0.0);
+    }
+
+    #[test]
+    fn ranks_by_priority_when_unranked() {
+        let repo = repository(r#"{"RawConfig":{"priority":"5000"}}"#);
+        assert_eq!(repo.priority, 5000.0);
+        assert_eq!(repo.rank, Rank(32767));
+        let ranked = repository(r#"{"Rank":4,"RawConfig":{"priority":"5000"}}"#);
+        assert_eq!(ranked.rank, Rank(4));
+    }
+
+    #[test]
+    fn unparsable_priority_is_zero() {
+        let repo = repository(r#"{"RawConfig":{"priority":"high"}}"#);
+        assert_eq!(repo.priority, 0.0);
+        assert_eq!(repo.rank, Rank(0));
+    }
+
+    #[test]
+    fn parses_floats_like_go() {
+        assert_eq!(go_parse_float("2.5"), 2.5);
+        assert_eq!(go_parse_float("1e400"), 0.0);
+        assert_eq!(go_parse_float("-1e400"), 0.0);
+        assert_eq!(go_parse_float("inf"), f64::INFINITY);
+        assert_eq!(go_parse_float("-Inf"), f64::NEG_INFINITY);
+        assert_eq!(go_parse_float(""), 0.0);
+    }
+
+    #[test]
+    fn reads_file_tombstone_names() {
+        let json: RepositoryJson =
+            serde_json::from_str(r#"{"FileTombstones":{"a.go":{},"b/c.go":true}}"#)
+                .expect("decodes");
+        assert_eq!(
+            json.file_tombstones(),
+            FileTombstones(["a.go".to_owned(), "b/c.go".to_owned()].into())
+        );
+    }
+
+    #[test]
+    fn writes_empty_branches_as_null_and_omits_zero_skipped_counts() {
+        let json =
+            serde_json::to_value(RepositoryJson::from(&Repository::default())).expect("encodes");
+        assert_eq!(json["Branches"], serde_json::Value::Null);
+        assert_eq!(json["Metadata"], serde_json::Value::Null);
+        assert!(json.get("SkippedFiles").is_none());
+        assert!(json.get("FileTombstones").is_none());
+    }
+
+    #[test]
+    fn writes_only_nonzero_skipped_counts() {
+        let repository = Repository {
+            skipped_files: SkippedFiles {
+                too_large: SkippedFileCount {
+                    total: 2,
+                    default_branch: 0,
+                },
+                ..SkippedFiles::default()
+            },
+            ..Repository::default()
+        };
+        let json = serde_json::to_value(RepositoryJson::from(&repository)).expect("encodes");
+        assert_eq!(
+            json["SkippedFiles"],
+            serde_json::json!({ "TooLarge": { "Total": 2 } })
+        );
+    }
+
+    #[test]
+    fn writes_sub_repositories_without_nested_maps() {
+        let mut repository = Repository::default();
+        repository
+            .sub_repo_map
+            .insert(SubRepoPath(String::new()), Repository::default());
+        repository.sub_repo_map.insert(
+            SubRepoPath("lib".to_owned()),
+            Repository {
+                name: RepoName("lib".to_owned()),
+                ..Repository::default()
+            },
+        );
+        let json = serde_json::to_value(RepositoryJson::from(&repository)).expect("encodes");
+        let map = json["SubRepoMap"].as_object().expect("an object");
+        assert_eq!(map.keys().collect::<Vec<_>>(), ["lib"]);
+        assert_eq!(map["lib"]["Name"], "lib");
+        assert_eq!(map["lib"]["RawConfig"], serde_json::Value::Null);
+        assert_eq!(map["lib"]["SubRepoMap"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn repository_round_trips_through_json() {
+        let original = Repository {
+            tenant_id: TenantId(1),
+            id: zoekt_query::RepoId::from(9),
+            name: RepoName("r".to_owned()),
+            url: RepoUrl("https://x/r".to_owned()),
+            metadata: RepoMetadata::Entries(BTreeMap::new()),
+            source: RepoSource("src".to_owned()),
+            branches: GoVec(vec![RepositoryBranch {
+                name: BranchName("main".to_owned()),
+                version: CommitId("abc".to_owned()),
+            }]),
+            raw_config: BTreeMap::from([("public".to_owned(), "1".to_owned())]),
+            rank: Rank(7),
+            index_options: IndexOptionsHash("hash".to_owned()),
+            has_symbols: SymbolIndex::Indexed,
+            latest_commit_date: at("2021-03-04T05:06:07+01:00"),
+            ..Repository::default()
+        };
+        let text = serde_json::to_string(&RepositoryJson::from(&original)).expect("encodes");
+        let decoded = repository(&text);
+        assert_eq!(decoded.tenant_id, original.tenant_id);
+        assert_eq!(decoded.id, original.id);
+        assert_eq!(decoded.name, original.name);
+        assert_eq!(decoded.url, original.url);
+        assert_eq!(decoded.metadata, original.metadata);
+        assert_eq!(decoded.source, original.source);
+        assert_eq!(decoded.branches, original.branches);
+        assert_eq!(decoded.raw_config, original.raw_config);
+        assert_eq!(decoded.rank, original.rank);
+        assert_eq!(decoded.index_options, original.index_options);
+        assert_eq!(decoded.has_symbols, original.has_symbols);
+        assert_eq!(decoded.latest_commit_date, original.latest_commit_date);
+    }
+
+    #[test]
+    fn index_metadata_round_trips_through_json() {
+        let original = IndexMetadata {
+            index_format_version: FormatVersion(16),
+            index_feature_version: FeatureVersion(12),
+            index_min_reader_version: FeatureVersion(10),
+            index_time: at("2022-02-02T02:02:02Z"),
+            plain_ascii: ContentCharset::PlainAscii,
+            language_map: BTreeMap::from([("Go".to_owned(), LanguageCode(1))]),
+            zoekt_version: ZoektVersion("v1".to_owned()),
+            id: ShardId("abc".to_owned()),
+        };
+        let text = serde_json::to_string(&IndexMetadataJson::from(&original)).expect("encodes");
+        let decoded = IndexMetadata::try_from(
+            serde_json::from_str::<IndexMetadataJson>(&text).expect("decodes"),
+        )
+        .expect("valid time");
+        assert_eq!(decoded.index_format_version, original.index_format_version);
+        assert_eq!(
+            decoded.index_feature_version,
+            original.index_feature_version
+        );
+        assert_eq!(
+            decoded.index_min_reader_version,
+            original.index_min_reader_version
+        );
+        assert_eq!(decoded.index_time, original.index_time);
+        assert_eq!(decoded.plain_ascii, original.plain_ascii);
+        assert_eq!(decoded.language_map, original.language_map);
+        assert_eq!(decoded.zoekt_version, original.zoekt_version);
+        assert_eq!(decoded.id, original.id);
+    }
+
+    #[test]
+    fn index_metadata_decodes_null_language_map_as_empty() {
+        let decoded = IndexMetadata::try_from(
+            serde_json::from_str::<IndexMetadataJson>(r#"{"LanguageMap":null,"PlainASCII":false}"#)
+                .expect("decodes"),
+        )
+        .expect("valid time");
+        assert!(decoded.language_map.is_empty());
+        assert_eq!(decoded.plain_ascii, ContentCharset::Unicode);
+        assert_eq!(decoded.index_time, Timestamp::default());
+    }
+}

@@ -62,3 +62,99 @@ impl IndexerSettings {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(yaml: &str) -> Config {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        Config::load(&path).unwrap()
+    }
+
+    fn cpus(n: usize) -> NonZeroUsize {
+        NonZeroUsize::new(n).unwrap()
+    }
+
+    #[test]
+    fn zero_values_take_go_defaults() {
+        let settings = IndexerSettings::resolve(&config(""), cpus(8)).unwrap();
+        assert_eq!(
+            settings,
+            IndexerSettings {
+                parallelism: zoekt_index::Parallelism::from(cpus(2)),
+                fetch_interval: NanoDuration(5 * 60 * 1_000_000_000),
+                mirror_interval: NanoDuration(24 * 60 * 60 * 1_000_000_000),
+                index_timeout: NanoDuration(60 * 60 * 1_000_000_000),
+                max_log_age: NanoDuration(3 * 24 * 60 * 60 * 1_000_000_000),
+            }
+        );
+    }
+
+    #[test]
+    fn configured_durations_are_kept() {
+        let settings = IndexerSettings::resolve(
+            &config(
+                "fetch_interval: 30s\nmirror_interval: 2h\nindex_timeout: 90m\nmax_log_age: 1h\n",
+            ),
+            cpus(4),
+        )
+        .unwrap();
+        assert_eq!(settings.fetch_interval, NanoDuration(30_000_000_000));
+        assert_eq!(settings.mirror_interval, NanoDuration(7_200_000_000_000));
+        assert_eq!(settings.index_timeout, NanoDuration(5_400_000_000_000));
+        assert_eq!(settings.max_log_age, NanoDuration(3_600_000_000_000));
+    }
+
+    #[test]
+    fn negative_durations_are_kept_as_configured() {
+        let settings = IndexerSettings::resolve(&config("fetch_interval: -1s\n"), cpus(4)).unwrap();
+        assert_eq!(settings.fetch_interval, NanoDuration(-1_000_000_000));
+    }
+
+    #[test]
+    fn parallelism_is_the_rounded_share_of_cpus() {
+        let cases = [
+            ("cpu_fraction: 0.5\n", 3, 2),
+            ("cpu_fraction: 0.5\n", 5, 3),
+            ("cpu_fraction: 1\n", 6, 6),
+            ("cpu_fraction: 0.1\n", 4, 1),
+            ("", 1, 1),
+            ("", 16, 4),
+        ];
+        for (yaml, available, expected) in cases {
+            let settings = IndexerSettings::resolve(&config(yaml), cpus(available)).unwrap();
+            assert_eq!(
+                settings.parallelism,
+                zoekt_index::Parallelism::from(cpus(expected)),
+                "{yaml:?} with {available} cpus"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tiny_fraction_still_indexes_with_one_thread() {
+        let settings = IndexerSettings::resolve(&config("cpu_fraction: 0.01\n"), cpus(2)).unwrap();
+        assert_eq!(
+            settings.parallelism,
+            zoekt_index::Parallelism::from(cpus(1))
+        );
+    }
+
+    #[test]
+    fn a_fraction_outside_zero_to_one_is_invalid() {
+        for (yaml, fraction) in [
+            ("cpu_fraction: 1.5\n", 1.5),
+            ("cpu_fraction: -0.25\n", -0.25),
+        ] {
+            let err = IndexerSettings::resolve(&config(yaml), cpus(4)).unwrap_err();
+            assert!(
+                matches!(err, SettingsError::CpuFraction(f) if f == fraction),
+                "{err:?}"
+            );
+            assert_eq!(err.to_string(), format!("invalid cpu_fraction {fraction}"));
+        }
+    }
+}

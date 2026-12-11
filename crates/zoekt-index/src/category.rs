@@ -104,3 +104,115 @@ impl From<FileCategory> for u8 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [FileCategory; 8] = [
+        FileCategory::Default,
+        FileCategory::Test,
+        FileCategory::Vendored,
+        FileCategory::Generated,
+        FileCategory::Config,
+        FileCategory::DotFile,
+        FileCategory::Binary,
+        FileCategory::Documentation,
+    ];
+
+    fn categorize(path: &str) -> FileCategory {
+        FileCategory::of(
+            &DocumentContent::Bytes(b"x\n".to_vec()),
+            PathTraits::of(path),
+            CodeOrigin::of(path, b"x\n"),
+        )
+    }
+
+    #[test]
+    fn encodes_categories_as_go_bytes() {
+        let bytes: Vec<u8> = ALL.into_iter().map(u8::from).collect();
+        assert_eq!(bytes, [1, 2, 3, 4, 5, 6, 8, 7]);
+    }
+
+    #[test]
+    fn decodes_every_encoded_category() {
+        for category in ALL {
+            assert_eq!(
+                FileCategory::decode(u8::from(category)),
+                StoredCategory::Known(category)
+            );
+        }
+    }
+
+    #[test]
+    fn decodes_unknown_bytes_as_missing() {
+        assert_eq!(FileCategory::decode(0), StoredCategory::Missing);
+        assert_eq!(FileCategory::decode(9), StoredCategory::Missing);
+        assert_eq!(FileCategory::decode(255), StoredCategory::Missing);
+    }
+
+    #[test]
+    fn tests_vendored_generated_and_binary_are_low_priority() {
+        let low: Vec<FileCategory> = ALL
+            .into_iter()
+            .filter(|category| category.priority() == CategoryPriority::Low)
+            .collect();
+        assert_eq!(
+            low,
+            [
+                FileCategory::Test,
+                FileCategory::Vendored,
+                FileCategory::Generated,
+                FileCategory::Binary
+            ]
+        );
+    }
+
+    #[test]
+    fn binary_skip_wins_over_path_traits() {
+        let category = FileCategory::of(
+            &DocumentContent::Skipped(SkipReason::Binary),
+            PathTraits::of("foo_test.go"),
+            CodeOrigin::of("foo_test.go", &[]),
+        );
+        assert_eq!(category, FileCategory::Binary);
+    }
+
+    #[test]
+    fn other_skip_reasons_do_not_make_a_file_binary() {
+        let category = FileCategory::of(
+            &DocumentContent::Skipped(SkipReason::TooLarge),
+            PathTraits::of("main.go"),
+            CodeOrigin::of("main.go", &[]),
+        );
+        assert_eq!(category, FileCategory::Default);
+    }
+
+    #[test]
+    fn categorizes_paths() {
+        assert_eq!(categorize("main.go"), FileCategory::Default);
+        assert_eq!(categorize("pkg/foo_test.go"), FileCategory::Test);
+        assert_eq!(categorize(".gitignore"), FileCategory::DotFile);
+        assert_eq!(
+            categorize("vendor/github.com/x/y.go"),
+            FileCategory::Vendored
+        );
+        assert_eq!(categorize("config.yaml"), FileCategory::Config);
+        assert_eq!(categorize("README.md"), FileCategory::Documentation);
+    }
+
+    #[test]
+    fn test_paths_win_over_dot_files() {
+        assert_eq!(categorize("test/.hidden_test.go"), FileCategory::Test);
+    }
+
+    #[test]
+    fn generated_origin_wins_over_config() {
+        let category = FileCategory::of(
+            &DocumentContent::Bytes(Vec::new()),
+            PathTraits::of("config.yaml"),
+            CodeOrigin::Generated,
+        );
+        assert_eq!(category, FileCategory::Generated);
+    }
+}

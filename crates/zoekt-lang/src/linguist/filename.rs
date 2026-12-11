@@ -2,3 +2,21 @@
 //! languages.yml and Linguist's samples/*/filenames/.
 
 include!(concat!(env!("OUT_DIR"), "/filename.rs"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_filenames_map_to_languages() {
+        assert_eq!(
+            LANGUAGES_BY_FILENAME.get("Dockerfile").copied(),
+            Some(&["Dockerfile"][..])
+        );
+        assert_eq!(
+            LANGUAGES_BY_FILENAME.get(".bashrc").copied(),
+            Some(&["Shell"][..])
+        );
+        assert_eq!(LANGUAGES_BY_FILENAME.get("dockerfile"), None);
+    }
+}

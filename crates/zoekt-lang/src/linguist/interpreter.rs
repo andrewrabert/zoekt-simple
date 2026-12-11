@@ -2,3 +2,21 @@
 //! from languages.yml.
 
 include!(concat!(env!("OUT_DIR"), "/interpreter.rs"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpreters_map_to_languages() {
+        assert_eq!(
+            LANGUAGES_BY_INTERPRETER.get("tclsh").copied(),
+            Some(&["Tcl"][..])
+        );
+        assert_eq!(
+            LANGUAGES_BY_INTERPRETER.get("perl6").copied(),
+            Some(&["Pod 6", "Raku"][..])
+        );
+        assert_eq!(LANGUAGES_BY_INTERPRETER.get("nosuch"), None);
+    }
+}

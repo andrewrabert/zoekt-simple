@@ -86,3 +86,101 @@ impl From<&[u8]> for Snippet {
         Snippet(bytes.to_vec())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zoekt_index::LineNumber;
+
+    fn snippet(text: &str) -> Snippet {
+        Snippet::from(text.as_bytes())
+    }
+
+    fn numbered(lines: &[NumberedLine<'_>]) -> Vec<(i64, String)> {
+        lines
+            .iter()
+            .map(|line| {
+                (
+                    line.line_num,
+                    String::from_utf8(line.content.to_vec()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn short_prefix_is_kept_whole() {
+        assert_eq!(snippet("abc").limit_pre(4).as_ref(), b"abc");
+    }
+
+    #[test]
+    fn long_prefix_keeps_its_last_bytes() {
+        assert_eq!(
+            snippet("abcdefgh").limit_pre(3).as_ref(),
+            b"...(5 bytes skipped)...fgh"
+        );
+    }
+
+    #[test]
+    fn prefix_of_exactly_the_limit_reports_zero_skipped() {
+        assert_eq!(
+            snippet("abc").limit_pre(3).as_ref(),
+            b"...(0 bytes skipped)...abc"
+        );
+    }
+
+    #[test]
+    fn short_suffix_loses_one_trailing_newline() {
+        assert_eq!(snippet("abc\n").trimmed_limit_post(10).as_ref(), b"abc");
+        assert_eq!(snippet("abc\n\n").trimmed_limit_post(10).as_ref(), b"abc\n");
+    }
+
+    #[test]
+    fn long_suffix_keeps_its_first_bytes() {
+        assert_eq!(
+            snippet("abcdefgh\n").trimmed_limit_post(3).as_ref(),
+            b"abc...(5 bytes skipped)..."
+        );
+    }
+
+    #[test]
+    fn empty_context_has_no_lines() {
+        assert!(
+            Snippet::default()
+                .numbered_lines(LineNumber(5), ContextSide::Before)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn before_context_counts_up_to_the_matched_line() {
+        let context = snippet("one\ntwo\n");
+        assert_eq!(
+            numbered(&context.numbered_lines(LineNumber(10), ContextSide::Before)),
+            [(8, "one".to_owned()), (9, "two".to_owned())]
+        );
+    }
+
+    #[test]
+    fn after_context_counts_from_the_matched_line() {
+        let context = snippet("one\ntwo");
+        assert_eq!(
+            numbered(&context.numbered_lines(LineNumber(10), ContextSide::After)),
+            [(11, "one".to_owned()), (12, "two".to_owned())]
+        );
+    }
+
+    #[test]
+    fn lone_newline_is_one_empty_line() {
+        let context = snippet("\n");
+        assert_eq!(
+            numbered(&context.numbered_lines(LineNumber(3), ContextSide::After)),
+            [(4, String::new())]
+        );
+    }
+
+    #[test]
+    fn exposes_its_bytes() {
+        assert_eq!(snippet("x\u{0}y").as_bytes(), b"x\0y");
+    }
+}

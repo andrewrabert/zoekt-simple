@@ -101,3 +101,127 @@ impl IndexFile {
             .collect())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::Write as _;
+
+    fn mapped(bytes: &[u8]) -> (tempfile::NamedTempFile, IndexFile) {
+        let mut temp = tempfile::NamedTempFile::new().expect("temp file");
+        temp.write_all(bytes).expect("writes");
+        let file = IndexFile::open(temp.path()).expect("maps");
+        (temp, file)
+    }
+
+    #[test]
+    fn reads_sections_inside_the_file() {
+        let (temp, file) = mapped(b"hello world");
+        assert_eq!(file.name(), temp.path());
+        assert_eq!(file.size(), 11);
+        assert_eq!(
+            file.read(SimpleSection { off: 6, sz: 5 }),
+            Ok(&b"world"[..])
+        );
+        assert_eq!(file.read(SimpleSection { off: 11, sz: 0 }), Ok(&b""[..]));
+    }
+
+    #[test]
+    fn rejects_reads_past_the_end() {
+        let (temp, file) = mapped(b"hello");
+        let error = file
+            .read(SimpleSection { off: 3, sz: 3 })
+            .expect_err("past end");
+        assert_eq!(
+            error,
+            ReadError::OutOfBounds {
+                end: 6,
+                len: 5,
+                name: temp.path().to_path_buf(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "read past end of {}: offset 6, length 5",
+                temp.path().display()
+            )
+        );
+    }
+
+    #[test]
+    fn rejects_sections_whose_end_wraps() {
+        let (_temp, file) = mapped(b"hello");
+        assert!(matches!(
+            file.read(SimpleSection {
+                off: 2,
+                sz: u32::MAX
+            }),
+            Err(ReadError::OutOfBounds { end: 1, len: 5, .. })
+        ));
+    }
+
+    #[test]
+    fn reads_big_endian_u32_and_u64_tables() {
+        let (_temp, file) = mapped(&[0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 9]);
+        assert_eq!(
+            file.read_u32s(SimpleSection { off: 0, sz: 8 })
+                .expect("reads"),
+            [1, 256]
+        );
+        assert_eq!(
+            file.read_u64s(SimpleSection { off: 8, sz: 8 })
+                .expect("reads"),
+            [9]
+        );
+    }
+
+    #[test]
+    fn rejects_misaligned_tables() {
+        let (_temp, file) = mapped(&[0; 16]);
+        assert!(matches!(
+            file.read_u32s(SimpleSection { off: 0, sz: 6 }),
+            Err(LoadError::Misaligned { width: 4, size: 6 })
+        ));
+        assert!(matches!(
+            file.read_u64s(SimpleSection { off: 0, sz: 12 }),
+            Err(LoadError::Misaligned { width: 8, size: 12 })
+        ));
+        assert!(matches!(
+            file.read_u32s(SimpleSection { off: 12, sz: 8 }),
+            Err(LoadError::Read(ReadError::OutOfBounds { .. }))
+        ));
+    }
+
+    #[test]
+    fn cannot_map_an_empty_file() {
+        let temp = tempfile::NamedTempFile::new().expect("temp file");
+        assert!(matches!(
+            IndexFile::open(temp.path()),
+            Err(LoadError::Io(error)) if error.kind() == io::ErrorKind::InvalidInput
+        ));
+    }
+
+    #[test]
+    fn cannot_open_a_missing_file() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        assert!(matches!(
+            IndexFile::open(&temp.path().join("absent.zoekt")),
+            Err(LoadError::Io(error)) if error.kind() == io::ErrorKind::NotFound
+        ));
+    }
+
+    #[test]
+    fn rejects_files_too_large_for_32_bit_offsets() {
+        let temp = tempfile::NamedTempFile::new().expect("temp file");
+        // Sparse: no data is written.
+        temp.as_file()
+            .set_len(u64::from(u32::MAX))
+            .expect("extends file");
+        assert!(matches!(
+            IndexFile::open(temp.path()),
+            Err(LoadError::FileTooLarge { size, .. }) if size == u64::from(u32::MAX)
+        ));
+    }
+}

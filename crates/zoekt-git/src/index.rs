@@ -275,3 +275,215 @@ impl CollectedFiles {
         ordered
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{num::NonZeroUsize, path::Path};
+
+    use zoekt_index::{CtagsLocation, IndexDir, Parallelism, RepoName, RepositoryBranch};
+
+    use super::*;
+    use crate::repo::tests::{Fixture, Mode};
+
+    fn branch(name: &str) -> BranchName {
+        BranchName(name.to_owned())
+    }
+
+    fn tree_path(text: &str) -> TreePath {
+        TreePath::from(BString::from(text))
+    }
+
+    fn options(repo_dir: &Path, cache_dir: &Path, branches: &[&str]) -> GitIndexOptions {
+        GitIndexOptions {
+            repo_dir: GitDir::from(repo_dir.to_path_buf()),
+            repo_cache_dir: RepoCacheDir::from(cache_dir.to_path_buf()),
+            build: BuildOptions {
+                index_dir: IndexDir::from(cache_dir.to_path_buf()),
+                parallelism: Parallelism::from(NonZeroUsize::MIN),
+                ctags: CtagsLocation::NotFound,
+            },
+            branches: branches.iter().map(|name| branch(name)).collect(),
+        }
+    }
+
+    fn base_url(text: &str) -> BaseUrl {
+        BaseUrl::Known(Box::new(text.parse().expect("the URL parses")))
+    }
+
+    /// A superproject at `repo_dir` with branch main (a.txt, b.txt and
+    /// submodule lib) and branch dev (a.txt only); the lib clone lives in
+    /// `cache_dir`. Returns the commits of main, dev and lib.
+    fn superproject(repo_dir: &Path, cache_dir: &Path) -> (ObjectId, ObjectId, ObjectId) {
+        let lib = Fixture::init(&cache_dir.join("example.com/lib.git"));
+        let lib_commit = lib.commit(lib.tree(&[(Mode::Blob, "lib.txt", lib.blob(b"lib"))]), 1, 0);
+        let fixture = Fixture::init(repo_dir);
+        let a = fixture.blob(b"a");
+        let main = fixture.commit(
+            fixture.tree(&[
+                (
+                    Mode::Blob,
+                    ".gitmodules",
+                    fixture.blob(b"[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n"),
+                ),
+                (Mode::Blob, "a.txt", a),
+                (Mode::Blob, "b.txt", fixture.blob(b"b")),
+                (Mode::Commit, "lib", lib_commit),
+            ]),
+            2,
+            0,
+        );
+        let dev = fixture.commit(fixture.tree(&[(Mode::Blob, "a.txt", a)]), 1, 0);
+        fixture.set_ref("refs/heads/main", main);
+        fixture.set_ref("refs/heads/dev", dev);
+        (main, dev, lib_commit)
+    }
+
+    #[test]
+    fn collects_every_resolvable_branch_and_skips_missing_ones() {
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        let cache_dir = tempfile::tempdir().expect("tempdir");
+        let (_, _, lib_commit) = superproject(repo_dir.path(), cache_dir.path());
+        let options = options(repo_dir.path(), cache_dir.path(), &["main", "dev", "gone"]);
+        let repo = Rc::new(GitRepo::open(repo_dir.path()).expect("open repository"));
+        let collected = options
+            .collect(&repo, base_url("https://example.com/super"))
+            .expect("collect files");
+        let mut files: Vec<(String, Vec<String>)> = collected
+            .files
+            .iter()
+            .map(|(key, location)| {
+                (
+                    key.full_path().to_string(),
+                    location
+                        .branches
+                        .iter()
+                        .map(|branch| branch.0.clone())
+                        .collect(),
+                )
+            })
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                (".gitmodules".to_owned(), vec!["main".to_owned()]),
+                (
+                    "a.txt".to_owned(),
+                    vec!["main".to_owned(), "dev".to_owned()]
+                ),
+                ("b.txt".to_owned(), vec!["main".to_owned()]),
+                ("lib/lib.txt".to_owned(), vec!["main".to_owned()]),
+            ]
+        );
+        assert_eq!(
+            collected.versions,
+            HashMap::from([
+                (
+                    branch("main"),
+                    BTreeMap::from([(tree_path("lib"), lib_commit)])
+                ),
+                (branch("dev"), BTreeMap::new()),
+            ])
+        );
+    }
+
+    #[test]
+    fn malformed_branch_name_fails_collection() {
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        let cache_dir = tempfile::tempdir().expect("tempdir");
+        superproject(repo_dir.path(), cache_dir.path());
+        let options = options(repo_dir.path(), cache_dir.path(), &["bad@name"]);
+        let repo = Rc::new(GitRepo::open(repo_dir.path()).expect("open repository"));
+        assert!(matches!(
+            options.collect(&repo, BaseUrl::Unknown),
+            Err(PrepareError::Commit(ResolveError::InvalidRevision(_)))
+        ));
+    }
+
+    #[test]
+    fn undecodable_root_tree_fails_collection() {
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        let cache_dir = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::init(repo_dir.path());
+        let broken = fixture.raw_tree(b"100644 no-nul");
+        fixture.set_ref("refs/heads/main", fixture.commit(broken, 1, 0));
+        let options = options(repo_dir.path(), cache_dir.path(), &["main"]);
+        let repo = Rc::new(GitRepo::open(repo_dir.path()).expect("open repository"));
+        assert!(matches!(
+            options.collect(&repo, BaseUrl::Unknown),
+            Err(PrepareError::Tree(ObjectError::Malformed(_)))
+        ));
+    }
+
+    #[test]
+    fn sub_repositories_carry_a_version_per_indexed_branch() {
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        let cache_dir = tempfile::tempdir().expect("tempdir");
+        let (main, dev, lib_commit) = superproject(repo_dir.path(), cache_dir.path());
+        let options = options(repo_dir.path(), cache_dir.path(), &["main", "dev"]);
+        let repo = Rc::new(GitRepo::open(repo_dir.path()).expect("open repository"));
+        let collected = options
+            .collect(&repo, base_url("https://example.com/super"))
+            .expect("collect files");
+        let mut description = RepoDescription::new(&options.repo_dir);
+        description.add_branch(branch("main"), &repo.commit(main).expect("commit"));
+        description.add_branch(branch("dev"), &repo.commit(dev).expect("commit"));
+
+        let sub_repositories = collected.sub_repositories(&description);
+        assert_eq!(
+            sub_repositories.keys().cloned().collect::<Vec<_>>(),
+            vec![SubRepoPath(String::new()), SubRepoPath("lib".to_owned())]
+        );
+        let lib = &sub_repositories[&SubRepoPath("lib".to_owned())];
+        assert_eq!(lib.name, RepoName("example.com/lib".to_owned()));
+        assert_eq!(lib.url.0, "https://example.com/lib.git");
+        assert_eq!(
+            lib.branches.iter().cloned().collect::<Vec<_>>(),
+            vec![
+                RepositoryBranch {
+                    name: branch("main"),
+                    version: CommitId(lib_commit.to_string()),
+                },
+                RepositoryBranch {
+                    name: branch("dev"),
+                    version: CommitId(ZERO_VERSION.to_owned()),
+                },
+            ]
+        );
+        let top = &sub_repositories[&SubRepoPath(String::new())];
+        assert_eq!(top.source, description.repository().source);
+    }
+
+    #[test]
+    fn files_are_ordered_by_full_path_and_split_by_reader() {
+        let repo_dir = tempfile::tempdir().expect("tempdir");
+        let cache_dir = tempfile::tempdir().expect("tempdir");
+        superproject(repo_dir.path(), cache_dir.path());
+        let options = options(repo_dir.path(), cache_dir.path(), &["main"]);
+        let repo = Rc::new(GitRepo::open(repo_dir.path()).expect("open repository"));
+        let collected = options
+            .collect(&repo, base_url("https://example.com/super"))
+            .expect("collect files");
+        let paths = |files: &[(&FileKey, &BlobLocation)]| -> Vec<String> {
+            files
+                .iter()
+                .map(|(key, _)| key.full_path().to_string())
+                .collect()
+        };
+
+        let cat_file = collected.ordered(MainRepoBlobs::CatFile);
+        assert_eq!(
+            paths(&cat_file.cat_file),
+            vec![".gitmodules", "a.txt", "b.txt"]
+        );
+        assert_eq!(paths(&cat_file.gix), vec!["lib/lib.txt"]);
+
+        let gix = collected.ordered(MainRepoBlobs::Gix);
+        assert!(gix.cat_file.is_empty());
+        assert_eq!(gix.gix.len(), 4);
+        assert_eq!(
+            paths(&gix.gix),
+            vec![".gitmodules", "a.txt", "b.txt", "lib/lib.txt"]
+        );
+    }
+}

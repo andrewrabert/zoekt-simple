@@ -130,3 +130,152 @@ impl From<&str> for AliasKey {
         AliasKey(gostd::to_lower(&before_comma.replace(' ', "_")))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known(name: &str) -> LanguageLookup {
+        LanguageLookup::Known(Language::from(name.to_owned()))
+    }
+
+    #[test]
+    fn resolves_linguist_names_case_insensitively() {
+        assert_eq!(Language::resolve("Rust"), known("Rust"));
+        assert_eq!(Language::resolve("rust"), known("Rust"));
+        assert_eq!(Language::resolve("C++"), known("C++"));
+    }
+
+    #[test]
+    fn resolves_aliases_to_linguist_names() {
+        assert_eq!(Language::resolve("golang"), known("Go"));
+        assert_eq!(Language::resolve("cpp"), known("C++"));
+        assert_eq!(Language::resolve("py"), known("Python"));
+    }
+
+    #[test]
+    fn resolves_names_with_spaces_through_underscored_alias_key() {
+        assert_eq!(Language::resolve("Emacs Lisp"), known("Emacs Lisp"));
+    }
+
+    #[test]
+    fn ignores_text_after_first_comma() {
+        assert_eq!(Language::resolve("Go, extra"), known("Go"));
+    }
+
+    #[test]
+    fn exposes_wolfram_language_under_legacy_name() {
+        assert_eq!(Language::resolve("Wolfram Language"), known("Mathematica"));
+        assert_eq!(Language::resolve("mathematica"), known("Mathematica"));
+    }
+
+    #[test]
+    fn resolves_languages_unsupported_by_enry() {
+        assert_eq!(Language::resolve("apex"), known("Apex"));
+        assert_eq!(Language::resolve("MAGIK"), known("Magik"));
+    }
+
+    #[test]
+    fn unknown_names_do_not_resolve() {
+        assert_eq!(Language::resolve("not-a-language"), LanguageLookup::Unknown);
+        assert_eq!(Language::resolve(""), LanguageLookup::Unknown);
+    }
+
+    #[test]
+    fn displays_and_borrows_its_name() {
+        let language = Language::from("Go".to_owned());
+        assert_eq!(language.as_str(), "Go");
+        assert_eq!(language.to_string(), "Go");
+    }
+
+    #[test]
+    fn from_linguist_renames_only_legacy_languages() {
+        assert_eq!(
+            Language::from_linguist("Wolfram Language").as_str(),
+            "Mathematica"
+        );
+        assert_eq!(Language::from_linguist("Rust").as_str(), "Rust");
+    }
+
+    #[test]
+    fn linguist_name_reverses_legacy_name() {
+        assert_eq!(
+            Language::from("Mathematica".to_owned()).linguist_name(),
+            "Wolfram Language"
+        );
+        assert_eq!(Language::from("Go".to_owned()).linguist_name(), "Go");
+    }
+
+    #[test]
+    fn extensions_of_unsupported_by_enry_language_come_from_zoekt_table() {
+        assert_eq!(
+            Language::from("Apex".to_owned()).linguist_extensions(),
+            vec![".apex", ".apxt", ".apxc", ".trigger"]
+        );
+        assert_eq!(
+            Language::from("Magik".to_owned()).linguist_extensions(),
+            vec![".magik"]
+        );
+    }
+
+    #[test]
+    fn extensions_exclude_niche_usages_of_overridden_extensions() {
+        assert_eq!(
+            Language::from("Rust".to_owned()).linguist_extensions(),
+            vec![".rs", ".rs.in"]
+        );
+        assert_eq!(
+            Language::from("Smalltalk".to_owned()).linguist_extensions(),
+            vec![".st"]
+        );
+        assert_eq!(
+            Language::from("RenderScript".to_owned()).linguist_extensions(),
+            vec![".rsh"]
+        );
+    }
+
+    #[test]
+    fn extensions_include_zoekt_extra_extensions() {
+        let extensions = Language::from("C++".to_owned()).linguist_extensions();
+        assert_eq!(extensions.first(), Some(&".cpp"));
+        assert_eq!(extensions.last(), Some(&".c"));
+    }
+
+    #[test]
+    fn extensions_of_legacy_named_language_use_linguist_name() {
+        let extensions = Language::from("Mathematica".to_owned()).linguist_extensions();
+        assert!(extensions.contains(&".wl"), "{extensions:?}");
+        assert!(extensions.contains(&".nb"), "{extensions:?}");
+    }
+
+    #[test]
+    fn extensions_of_unknown_language_are_empty() {
+        assert!(
+            Language::from("NoSuchLanguage".to_owned())
+                .linguist_extensions()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn alias_key_is_lowercased_underscored_prefix_before_comma() {
+        assert_eq!(
+            AliasKey::from("Objective C"),
+            AliasKey("objective_c".to_owned())
+        );
+        assert_eq!(AliasKey::from("Go, golang"), AliasKey("go".to_owned()));
+        assert_eq!(AliasKey::from("ÀB"), AliasKey("àb".to_owned()));
+    }
+
+    #[test]
+    fn alias_key_lookup() {
+        assert_eq!(
+            AliasKey::from("ruby").linguist_language(),
+            AliasLookup::Linguist("Ruby")
+        );
+        assert_eq!(
+            AliasKey::from("nope").linguist_language(),
+            AliasLookup::Unknown
+        );
+    }
+}

@@ -141,3 +141,113 @@ impl ShardBuilder {
         Ok(writer.simple_section(|writer| writer.bytes(&blob))?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::document::{Document, DocumentContent, Indexability, ShardDocument};
+    use crate::file_match::FileName;
+    use crate::go_vec::GoVec;
+    use crate::metadata::ShardId;
+    use crate::repository::{
+        BranchName, CommitId, RepoName, Repository, RepositoryBranch, SubRepoPath,
+    };
+    use crate::shard::file::IndexFile;
+    use crate::shard::toc::TocSelection;
+    use crate::time::Timestamp;
+
+    fn written(content: &[u8]) -> Vec<u8> {
+        let repository = Repository {
+            name: RepoName("repo".to_owned()),
+            branches: GoVec(vec![RepositoryBranch {
+                name: BranchName("main".to_owned()),
+                version: CommitId("c0ffee".to_owned()),
+            }]),
+            ..Repository::default()
+        };
+        let mut builder =
+            ShardBuilder::new(repository, Timestamp::default(), ShardId("id".to_owned()))
+                .expect("valid repository");
+        builder
+            .add(ShardDocument::classify(
+                Document {
+                    name: FileName::from(b"a.go".to_vec()),
+                    sub_repo_path: SubRepoPath::default(),
+                    branches: vec![BranchName("main".to_owned())],
+                    content: DocumentContent::Bytes(content.to_vec()),
+                },
+                Indexability::Indexable,
+            ))
+            .expect("adds document");
+        let mut out = Vec::new();
+        builder.write(&mut out).expect("writes");
+        out
+    }
+
+    fn metadata_sections(bytes: &[u8]) -> (String, String) {
+        let mut temp = tempfile::NamedTempFile::new().expect("temp file");
+        temp.write_all(bytes).expect("writes");
+        let file = IndexFile::open(temp.path()).expect("maps");
+        let toc = Toc::read(&file, TocSelection::Metadata).expect("reads toc");
+        let text = |section| {
+            String::from_utf8(file.read(section).expect("reads").to_vec()).expect("utf8 json")
+        };
+        (text(toc.metadata), text(toc.repo_metadata))
+    }
+
+    #[test]
+    fn ends_with_the_table_of_contents_location() {
+        let bytes = written(b"package a\n");
+        let tail = &bytes[bytes.len() - 8..];
+        let off = u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]);
+        let sz = u32::from_be_bytes([tail[4], tail[5], tail[6], tail[7]]);
+        assert_eq!((off + sz) as usize, bytes.len() - 8);
+        // The tagged table of contents starts with a zero section count.
+        assert_eq!(bytes[off as usize..off as usize + 4], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn starts_with_the_file_contents() {
+        assert!(written(b"package a\n").starts_with(b"package a\n"));
+    }
+
+    #[test]
+    fn writes_index_metadata_as_go_json() {
+        let (metadata, _) = metadata_sections(&written(b"package a\n"));
+        assert_eq!(
+            metadata,
+            r#"{"IndexFormatVersion":16,"IndexFeatureVersion":12,"IndexMinReaderVersion":10,"IndexTime":"0001-01-01T00:00:00Z","PlainASCII":true,"LanguageMap":{"Go":0},"ZoektVersion":"","ID":"id"}"#
+        );
+    }
+
+    #[test]
+    fn non_ascii_content_clears_plain_ascii() {
+        let (metadata, _) = metadata_sections(&written("caf\u{e9}\n".as_bytes()));
+        assert!(metadata.contains(r#""PlainASCII":false"#), "{metadata}");
+    }
+
+    #[test]
+    fn writes_repository_metadata_as_go_json() {
+        let (_, repository) = metadata_sections(&written(b"package a\n"));
+        assert_eq!(
+            repository,
+            r#"{"TenantID":0,"ID":0,"Name":"repo","URL":"","Metadata":null,"Source":"","Branches":[{"Name":"main","Version":"c0ffee"}],"SubRepoMap":{},"CommitURLTemplate":"","FileURLTemplate":"","LineFragmentTemplate":"","RawConfig":{},"Rank":0,"IndexOptions":"","HasSymbols":false,"Tombstone":false,"LatestCommitDate":"0001-01-01T00:00:00Z"}"#
+        );
+    }
+
+    #[test]
+    fn propagates_write_failures() {
+        let builder = ShardBuilder::new(
+            Repository::default(),
+            Timestamp::default(),
+            ShardId::default(),
+        )
+        .expect("valid repository");
+        let mut out = [0u8; 16];
+        assert!(matches!(
+            builder.write(&mut out[..]),
+            Err(ShardBuildError::Io(_))
+        ));
+    }
+}

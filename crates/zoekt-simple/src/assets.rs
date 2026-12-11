@@ -106,3 +106,110 @@ impl IntoResponse for UnknownAsset {
             .into_response()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_embedded_asset_name() {
+        let cases = [
+            ("bootstrap.min.css", StaticAsset::BootstrapMinCss),
+            ("bootstrap.min.js", StaticAsset::BootstrapMinJs),
+            ("jquery.min.js", StaticAsset::JqueryMinJs),
+            (
+                "stoplight-elements.min.css",
+                StaticAsset::StoplightElementsMinCss,
+            ),
+            (
+                "stoplight-elements.min.js",
+                StaticAsset::StoplightElementsMinJs,
+            ),
+        ];
+        for (name, asset) in cases {
+            assert_eq!(name.parse::<StaticAsset>(), Ok(asset), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_or_differently_cased_asset_names() {
+        for name in [
+            "",
+            "index.html",
+            "Bootstrap.min.css",
+            "/jquery.min.js",
+            "jquery.min.js/",
+        ] {
+            assert_eq!(name.parse::<StaticAsset>(), Err(UnknownAsset), "{name:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_stylesheets_as_css_with_byte_ranges() {
+        let response = StaticAsset::BootstrapMinCss.into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_TYPE], "text/css; charset=utf-8");
+        assert_eq!(response.headers()[ACCEPT_RANGES], "bytes");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            body.as_ref(),
+            include_bytes!("../assets/static/bootstrap.min.css").as_slice()
+        );
+    }
+
+    #[tokio::test]
+    async fn serves_scripts_as_javascript() {
+        let response = StaticAsset::StoplightElementsMinJs.into_response();
+        assert_eq!(
+            response.headers()[CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            body.as_ref(),
+            include_bytes!("../assets/static/stoplight-elements.min.js").as_slice()
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_every_asset_in_the_directory_listing() {
+        let response = StaticListing.into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), LISTING.as_bytes());
+        for name in [
+            "bootstrap.min.css",
+            "bootstrap.min.js",
+            "jquery.min.js",
+            "stoplight-elements.min.css",
+            "stoplight-elements.min.js",
+        ] {
+            assert!(
+                LISTING.contains(&format!("<a href=\"{name}\">{name}</a>")),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unknown_asset_is_go_plain_text_not_found() {
+        let response = UnknownAsset.into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.headers()[CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(response.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"404 page not found\n");
+    }
+}

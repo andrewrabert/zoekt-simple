@@ -63,3 +63,61 @@ impl fmt::Display for MaxResults {
         write!(f, "{}", self.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positive_num_is_kept() {
+        assert_eq!(MaxResults::from("25"), MaxResults(25));
+        assert_eq!(MaxResults::from("+7"), MaxResults(7));
+    }
+
+    #[test]
+    fn missing_or_invalid_num_falls_back_to_fifty() {
+        for text in ["", "0", "-3", "abc", " 5", "1.5", "99999999999999999999"] {
+            assert_eq!(MaxResults::from(text), MaxResults::DEFAULT, "{text:?}");
+        }
+        assert_eq!(MaxResults::DEFAULT, MaxResults(50));
+    }
+
+    #[test]
+    fn more_asks_for_three_times_as_many() {
+        assert_eq!(MaxResults(50).more(), MaxResults(150));
+        assert_eq!(MaxResults(0).more(), MaxResults(0));
+    }
+
+    #[test]
+    fn more_wraps_like_go_int_overflow() {
+        assert_eq!(MaxResults(i64::MAX).more(), MaxResults(i64::MAX - 2));
+    }
+
+    #[test]
+    fn displays_as_its_number() {
+        assert_eq!(MaxResults(42).to_string(), "42");
+    }
+
+    #[test]
+    fn converts_into_a_doc_limit() {
+        assert_eq!(
+            zoekt_index::DocLimit::from(MaxResults(12)),
+            zoekt_index::DocLimit(12)
+        );
+    }
+
+    #[test]
+    fn query_text_is_kept_verbatim() {
+        assert_eq!(QueryText::from(" a  b "), QueryText(" a  b ".to_owned()));
+    }
+
+    #[test]
+    fn default_form_state_is_empty_and_unfocused() {
+        let last = LastInput::default();
+        assert_eq!(last.query, QueryText::default());
+        assert_eq!(last.num, MaxResults(0));
+        assert_eq!(last.ctx, zoekt_index::ContextLines(0));
+        assert_eq!(last.auto_focus, AutoFocus::Unfocused);
+        assert_eq!(last.debug, zoekt_index::DebugScore::Skip);
+    }
+}

@@ -121,3 +121,177 @@ impl Netrc {
         file.write_all(text.as_bytes())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::config::yaml::ConfigYaml;
+
+    fn entries(yaml: &str) -> Vec<MirrorEntry> {
+        let parsed: ConfigYaml = serde_norway::from_str(yaml).expect("parses");
+        Config::try_from(parsed).expect("converts").mirrors
+    }
+
+    fn machines(yaml: &str) -> Vec<(String, String)> {
+        match Netrc::from_mirrors(&entries(yaml)).expect("builds") {
+            NetrcFile::Needed(netrc) => netrc
+                .entries
+                .into_iter()
+                .map(|entry| (entry.machine, entry.password.expose().to_owned()))
+                .collect(),
+            NetrcFile::NotNeeded => Vec::new(),
+        }
+    }
+
+    fn pair(machine: &str, password: &str) -> (String, String) {
+        (machine.to_owned(), password.to_owned())
+    }
+
+    #[test]
+    fn github_without_url_authenticates_github_com() {
+        assert_eq!(
+            machines("mirrors:\n  - github: {org: acme, token: t1}\n"),
+            [pair("github.com", "t1")]
+        );
+    }
+
+    #[test]
+    fn enterprise_github_uses_the_url_hostname_without_port() {
+        assert_eq!(
+            machines(
+                "mirrors:\n  - github: {url: \"https://ghe.example.com:8443/x\", token: t1}\n"
+            ),
+            [pair("ghe.example.com", "t1")]
+        );
+    }
+
+    #[test]
+    fn gitlab_and_gitea_need_url_and_token() {
+        assert_eq!(
+            machines(
+                "mirrors:\n  - gitlab: {url: \"https://gitlab.example.com\", token: g}\n  - gitea: {url: \"https://gitea.example.com\", token: e}\n  - gitlab: {token: no-url}\n  - gitea: {url: \"https://other.example.com\"}\n"
+            ),
+            [
+                pair("gitlab.example.com", "g"),
+                pair("gitea.example.com", "e")
+            ]
+        );
+    }
+
+    #[test]
+    fn first_token_for_a_host_wins() {
+        assert_eq!(
+            machines(
+                "mirrors:\n  - github: {org: a, token: first}\n  - github: {org: b, token: second}\n  - gitlab: {url: \"https://github.com\", token: third}\n"
+            ),
+            [pair("github.com", "first")]
+        );
+    }
+
+    #[test]
+    fn mirrors_without_tokens_need_no_netrc() {
+        assert!(matches!(
+            Netrc::from_mirrors(&entries(
+                "mirrors:\n  - github: {org: a}\n  - gerrit: {url: \"https://r.example.com\", credentials: c}\n  - bitbucket_server: {url: \"https://b.example.com\", credentials: c}\n  - gitiles: {url: \"https://g.example.com\"}\n  - git: {urls: [\"https://h.example.com/x.git\"]}\n"
+            )),
+            Ok(NetrcFile::NotNeeded)
+        ));
+        assert!(matches!(Netrc::from_mirrors(&[]), Ok(NetrcFile::NotNeeded)));
+    }
+
+    #[test]
+    fn token_resolving_to_empty_does_not_claim_the_host() {
+        assert_eq!(
+            machines(
+                "mirrors:\n  - github: {org: a, token: \"${ZOEKT_SIMPLE_TEST_VARIABLE_THAT_IS_NEVER_SET}\"}\n  - github: {org: b, token: real}\n"
+            ),
+            [pair("github.com", "real")]
+        );
+    }
+
+    #[test]
+    fn file_token_is_read_from_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("token");
+        std::fs::write(&path, "from-file\n").expect("write");
+        assert_eq!(
+            machines(&format!(
+                "mirrors:\n  - github: {{org: a, token: \"file://{}\"}}\n",
+                path.display()
+            )),
+            [pair("github.com", "from-file")]
+        );
+    }
+
+    #[test]
+    fn unreadable_token_file_is_a_credential_error() {
+        let result = Netrc::from_mirrors(&entries(
+            "mirrors:\n  - github: {org: a, token: \"file:///nonexistent/zoekt-simple/token\"}\n",
+        ));
+        assert!(
+            matches!(
+                result,
+                Err(NetrcError::Credential(CredentialError::Read { .. }))
+            ),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn unparseable_mirror_url_is_a_url_error() {
+        let result = Netrc::from_mirrors(&entries(
+            "mirrors:\n  - gitlab: {url: \"://missing-scheme\", token: t}\n",
+        ));
+        match result {
+            Err(NetrcError::Url { url, .. }) => assert_eq!(url, "://missing-scheme"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn writes_one_line_per_host_with_owner_only_permissions() {
+        let NetrcFile::Needed(netrc) = Netrc::from_mirrors(&entries(
+            "mirrors:\n  - github: {org: a, token: t1}\n  - gitea: {url: \"https://gitea.example.com\", token: t2}\n",
+        ))
+        .expect("builds") else {
+            panic!("expected a netrc");
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join(".netrc");
+        std::fs::write(
+            &path,
+            "stale content that is longer than the new file\n".repeat(10),
+        )
+        .expect("write");
+        netrc.write(&path).expect("writes");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "machine github.com login x-token-auth password t1\nmachine gitea.example.com login x-token-auth password t2\n"
+        );
+        let fresh = dir.path().join("fresh.netrc");
+        netrc.write(&fresh).expect("writes");
+        let mode = std::fs::metadata(&fresh)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn writing_into_a_missing_directory_fails() {
+        let NetrcFile::Needed(netrc) =
+            Netrc::from_mirrors(&entries("mirrors:\n  - github: {org: a, token: t}\n"))
+                .expect("builds")
+        else {
+            panic!("expected a netrc");
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let error = netrc
+            .write(&dir.path().join("missing").join(".netrc"))
+            .expect_err("no directory");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+}

@@ -267,3 +267,305 @@ impl Traction {
         TractionRank::Ranked(Rank(((1.0 - 1.0 / (1.0 + log).powf(0.6)) * 10000.0) as u16))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads `text` as the config file of a fresh bare repository.
+    fn read(text: &str) -> Result<RepoConfig, InvalidConfig> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        gix::init_bare(dir.path()).expect("init bare repository");
+        let repo = GitRepo::open(dir.path()).expect("open repository");
+        std::fs::write(dir.path().join("config"), text).expect("write config");
+        ZoektConfig::read(&repo)
+    }
+
+    fn loaded(text: &str) -> ZoektConfig {
+        match read(text).expect("the config is valid") {
+            RepoConfig::Loaded(config) => *config,
+            RepoConfig::Unreadable(error) => panic!("config unreadable: {error}"),
+        }
+    }
+
+    #[test]
+    fn missing_config_file_reads_as_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        gix::init_bare(dir.path()).expect("init bare repository");
+        let repo = GitRepo::open(dir.path()).expect("open repository");
+        std::fs::remove_file(dir.path().join("config")).expect("remove config");
+        let RepoConfig::Loaded(config) = ZoektConfig::read(&repo).expect("valid") else {
+            panic!("a missing config is loaded as empty");
+        };
+        assert!(matches!(config.web_url, WebUrlSetting::Unset));
+        assert!(matches!(config.name, ConfiguredName::Unnamed));
+        assert_eq!(config.origin, Origin::Missing);
+        assert_eq!(config.repo_id, zoekt_query::RepoId::default());
+        assert_eq!(config.tenant_id, TenantId::default());
+        assert_eq!(config.traction, Traction(0));
+        assert!(config.raw.is_empty());
+    }
+
+    #[test]
+    fn config_without_zoekt_section_has_defaults() {
+        let config = loaded("[core]\n\tbare = true\n");
+        assert!(matches!(config.web_url, WebUrlSetting::Unset));
+        assert!(matches!(config.name, ConfiguredName::Unnamed));
+        assert!(config.raw.is_empty());
+    }
+
+    #[test]
+    fn reads_name_and_plain_web_url() {
+        let config = loaded("[zoekt]\n\tname = my/repo\n\tweb-url = https://example.com/r\n");
+        assert!(
+            matches!(config.name, ConfiguredName::Named(RepoName(ref name)) if name == "my/repo")
+        );
+        assert!(matches!(
+            config.web_url,
+            WebUrlSetting::Plain(RepoUrl(ref url)) if url == "https://example.com/r"
+        ));
+    }
+
+    #[test]
+    fn plain_web_url_is_not_parsed() {
+        let config = loaded("[zoekt]\n\tweb-url = ://not a url\n");
+        assert!(matches!(
+            config.web_url,
+            WebUrlSetting::Plain(RepoUrl(ref url)) if url == "://not a url"
+        ));
+    }
+
+    #[test]
+    fn web_url_with_type_is_typed() {
+        let config = loaded("[zoekt]\n\tweb-url = https://example.com/r\n\tweb-url-type = gitea\n");
+        let WebUrlSetting::Typed { url, kind } = config.web_url else {
+            panic!("expected a typed web URL, got {:?}", config.web_url);
+        };
+        assert_eq!(url.to_string(), "https://example.com/r");
+        assert_eq!(kind, "gitea");
+    }
+
+    #[test]
+    fn web_url_type_alone_leaves_web_url_unset() {
+        let config = loaded("[zoekt]\n\tweb-url-type = github\n");
+        assert!(matches!(config.web_url, WebUrlSetting::Unset));
+    }
+
+    #[test]
+    fn unparsable_typed_web_url_is_invalid() {
+        let config = loaded("[zoekt]\n\tweb-url = ://x\n\tweb-url-type = github\n");
+        assert!(matches!(config.web_url, WebUrlSetting::InvalidTyped(_)));
+    }
+
+    #[test]
+    fn zoekt_sections_merge_with_case_insensitive_keys_and_last_value_winning() {
+        let config = loaded("[zoekt]\n\tName = first\n[ZOEKT]\n\tname = second\n");
+        assert!(
+            matches!(config.name, ConfiguredName::Named(RepoName(ref name)) if name == "second")
+        );
+    }
+
+    #[test]
+    fn zoekt_subsections_are_ignored() {
+        let config = loaded("[zoekt \"x\"]\n\tname = sub\n");
+        assert!(matches!(config.name, ConfiguredName::Unnamed));
+    }
+
+    #[test]
+    fn reads_repo_id_and_tenant_id() {
+        let config = loaded("[zoekt]\n\trepoid = 42\n\ttenantID = 7\n");
+        assert_eq!(config.repo_id, zoekt_query::RepoId::from(42));
+        assert_eq!(config.tenant_id, TenantId(7));
+    }
+
+    #[test]
+    fn invalid_repo_id_fails() {
+        assert!(matches!(
+            read("[zoekt]\n\trepoid = abc\n"),
+            Err(InvalidConfig::RepoId(_))
+        ));
+    }
+
+    #[test]
+    fn negative_tenant_id_fails() {
+        assert!(matches!(
+            read("[zoekt]\n\ttenantid = -1\n"),
+            Err(InvalidConfig::TenantId(InvalidTenantId(ref value))) if value == "-1"
+        ));
+    }
+
+    #[test]
+    fn non_numeric_tenant_id_fails() {
+        let Err(InvalidConfig::TenantId(error)) = read("[zoekt]\n\ttenantID = acme\n") else {
+            panic!("a non-numeric tenant fails");
+        };
+        assert_eq!(error, InvalidTenantId("acme".to_owned()));
+        assert_eq!(error.to_string(), "invalid zoekt.tenantID \"acme\"");
+    }
+
+    #[test]
+    fn traction_sums_numeric_github_counters() {
+        let config = loaded(
+            "[zoekt]\n\tgithub-stars = 10\n\tgithub-forks = 5\n\tgithub-watchers = many\n\tgithub-subscribers = 2\n",
+        );
+        assert_eq!(config.traction, Traction(17));
+    }
+
+    #[test]
+    fn raw_config_keeps_every_zoekt_option() {
+        let config =
+            loaded("[zoekt]\n\tname = r\n\tcustom = v\n\tcustom = w\n[core]\n\tbare = true\n");
+        assert_eq!(
+            config.raw,
+            BTreeMap::from([
+                ("custom".to_owned(), "w".to_owned()),
+                ("name".to_owned(), "r".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn origin_is_the_first_origin_url() {
+        let config = loaded(
+            "[remote \"upstream\"]\n\turl = https://example.com/up\n[remote \"origin\"]\n\turl = https://example.com/a\n\turl = https://example.com/b\n",
+        );
+        assert_eq!(
+            config.origin,
+            Origin::Remote(RemoteUrl("https://example.com/a".to_owned()))
+        );
+    }
+
+    #[test]
+    fn origin_falls_back_to_the_push_url() {
+        let config = loaded("[remote \"origin\"]\n\tpushurl = https://example.com/push\n");
+        assert_eq!(
+            config.origin,
+            Origin::Remote(RemoteUrl("https://example.com/push".to_owned()))
+        );
+    }
+
+    #[test]
+    fn origin_url_is_preferred_over_an_earlier_push_url() {
+        let config = loaded(
+            "[remote \"origin\"]\n\tpushurl = https://example.com/push\n\turl = https://example.com/fetch\n",
+        );
+        assert_eq!(
+            config.origin,
+            Origin::Remote(RemoteUrl("https://example.com/fetch".to_owned()))
+        );
+    }
+
+    #[test]
+    fn other_remotes_do_not_count_as_origin() {
+        let config = loaded("[remote \"upstream\"]\n\turl = https://example.com/up\n");
+        assert_eq!(config.origin, Origin::Missing);
+    }
+
+    #[test]
+    fn empty_origin_url_is_missing() {
+        let config = loaded("[remote \"origin\"]\n\turl =\n");
+        assert_eq!(config.origin, Origin::Missing);
+    }
+
+    #[test]
+    fn origin_is_rewritten_with_the_longest_instead_of_prefix() {
+        let config = loaded(
+            "[url \"https://short.example/\"]\n\tinsteadOf = gh:\n[url \"https://long.example/org/\"]\n\tinsteadOf = gh:org/\n[remote \"origin\"]\n\turl = gh:org/repo\n",
+        );
+        assert_eq!(
+            config.origin,
+            Origin::Remote(RemoteUrl("https://long.example/org/repo".to_owned()))
+        );
+    }
+
+    #[test]
+    fn instead_of_rules_for_the_same_base_merge_with_the_last_value_winning() {
+        let config = loaded(
+            "[url \"https://example.com/\"]\n\tinsteadOf = old:\n[url \"https://example.com/\"]\n\tinsteadOf = new:\n[remote \"origin\"]\n\turl = new:repo\n",
+        );
+        assert_eq!(
+            config.origin,
+            Origin::Remote(RemoteUrl("https://example.com/repo".to_owned()))
+        );
+    }
+
+    #[test]
+    fn origin_without_a_matching_rule_is_unchanged() {
+        let config = loaded(
+            "[url \"https://example.com/\"]\n\tinsteadOf = ex:\n[remote \"origin\"]\n\turl = git@host:repo\n",
+        );
+        assert_eq!(
+            config.origin,
+            Origin::Remote(RemoteUrl("git@host:repo".to_owned()))
+        );
+    }
+
+    #[test]
+    fn malformed_config_is_unreadable() {
+        assert!(matches!(
+            read("[zoekt\n\tname = x\n"),
+            Ok(RepoConfig::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn config_that_cannot_be_read_is_unreadable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        gix::init_bare(dir.path()).expect("init bare repository");
+        let repo = GitRepo::open(dir.path()).expect("open repository");
+        std::fs::remove_file(dir.path().join("config")).expect("remove config");
+        std::fs::create_dir(dir.path().join("config")).expect("create config dir");
+        assert!(matches!(
+            ZoektConfig::read(&repo),
+            Ok(RepoConfig::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn scp_like_remote_becomes_an_ssh_git_url() {
+        let url = RemoteUrl("git@github.com:org/repo.git".to_owned())
+            .to_url()
+            .expect("the URL parses");
+        assert_eq!(url.to_string(), "ssh+git://git@github.com/org/repo.git");
+    }
+
+    #[test]
+    fn regular_remote_url_parses_unchanged() {
+        let url = RemoteUrl("https://example.com/r.git".to_owned())
+            .to_url()
+            .expect("the URL parses");
+        assert_eq!(url.to_string(), "https://example.com/r.git");
+    }
+
+    #[test]
+    fn unparsable_remote_url_fails() {
+        assert!(RemoteUrl("://r".to_owned()).to_url().is_err());
+    }
+
+    #[test]
+    fn no_traction_is_unranked() {
+        assert_eq!(
+            Traction(0).rank(&RepoName("github.com/a/b".to_owned())),
+            TractionRank::Unranked
+        );
+        assert_eq!(
+            Traction(-5).rank(&RepoName("github.com/a/b".to_owned())),
+            TractionRank::Unranked
+        );
+    }
+
+    #[test]
+    fn traction_rank_grows_with_traction() {
+        let name = RepoName("github.com/a/b".to_owned());
+        assert_eq!(Traction(1).rank(&name), TractionRank::Ranked(Rank(0)));
+        assert_eq!(Traction(100).rank(&name), TractionRank::Ranked(Rank(6444)));
+        assert_eq!(Traction(1000).rank(&name), TractionRank::Ranked(Rank(7108)));
+    }
+
+    #[test]
+    fn googlesource_without_traction_counts_as_a_thousand_stars() {
+        let name = RepoName("chromium.googlesource.com/chromium/src".to_owned());
+        assert_eq!(Traction(0).rank(&name), TractionRank::Ranked(Rank(7108)));
+        assert_eq!(Traction(100).rank(&name), TractionRank::Ranked(Rank(6444)));
+    }
+}

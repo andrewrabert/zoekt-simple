@@ -14,3 +14,25 @@ pub(crate) static DOCUMENTATION_MATCHERS: LazyLock<Vec<Regex>> = LazyLock::new(|
         .map(|pattern| Regex::new(pattern).expect("valid Linguist pattern"))
         .collect()
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matchers_cover_every_pattern() {
+        assert_eq!(DOCUMENTATION_MATCHERS.len(), DOCUMENTATION_PATTERNS.len());
+    }
+
+    #[test]
+    fn readme_matches_only_as_whole_name() {
+        let matches = |path: &str| {
+            DOCUMENTATION_MATCHERS
+                .iter()
+                .any(|matcher| matcher.is_match(path.as_bytes()))
+        };
+        assert!(matches("pkg/README.md"));
+        assert!(matches("README"));
+        assert!(!matches("pkg/READMEFIRST.md"));
+    }
+}

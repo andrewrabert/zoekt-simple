@@ -194,3 +194,221 @@ impl WebUrlType {
         quoted
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(text: &str) -> GoUrl {
+        text.parse().expect("the URL parses")
+    }
+
+    #[test]
+    fn parses_every_known_web_url_type() {
+        let kinds = [
+            ("gitiles", WebUrlType::Gitiles),
+            ("github", WebUrlType::Github),
+            ("cgit", WebUrlType::Cgit),
+            ("gitweb", WebUrlType::Gitweb),
+            ("source.bazel.build", WebUrlType::SourceBazelBuild),
+            ("bitbucket-server", WebUrlType::BitbucketServer),
+            ("bitbucket-cloud", WebUrlType::BitbucketCloud),
+            ("azuredevops", WebUrlType::AzureDevops),
+            ("gitlab", WebUrlType::Gitlab),
+            ("gitea", WebUrlType::Gitea),
+        ];
+        for (text, kind) in kinds {
+            assert_eq!(text.parse::<WebUrlType>(), Ok(kind), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_web_url_type_case_sensitively() {
+        assert_eq!(
+            "GitHub".parse::<WebUrlType>(),
+            Err(UnknownWebUrlType("GitHub".to_owned()))
+        );
+        assert_eq!(
+            UnknownWebUrlType("svn".to_owned()).to_string(),
+            "unknown URL scheme type \"svn\""
+        );
+    }
+
+    #[test]
+    fn googlesource_subdomain_origin_is_gitiles() {
+        assert_eq!(
+            WebUrlType::of_origin(&url("https://chromium.googlesource.com/chromium/src")),
+            OriginHost::Known(WebUrlType::Gitiles)
+        );
+    }
+
+    #[test]
+    fn bare_googlesource_host_is_unknown() {
+        assert_eq!(
+            WebUrlType::of_origin(&url("https://googlesource.com/x")),
+            OriginHost::Unknown
+        );
+    }
+
+    #[test]
+    fn github_origin_is_github_only_for_the_exact_host() {
+        assert_eq!(
+            WebUrlType::of_origin(&url("https://github.com/org/repo")),
+            OriginHost::Known(WebUrlType::Github)
+        );
+        assert_eq!(
+            WebUrlType::of_origin(&url("https://www.github.com/org/repo")),
+            OriginHost::Unknown
+        );
+        assert_eq!(
+            WebUrlType::of_origin(&url("https://gitlab.com/org/repo")),
+            OriginHost::Unknown
+        );
+    }
+
+    #[test]
+    fn github_templates_link_commits_and_blobs() {
+        let templates = WebUrlType::Github.templates(&url("https://github.com/org/repo"));
+        assert_eq!(
+            templates,
+            WebTemplates {
+                url: RepoUrl("https://github.com/org/repo".to_owned()),
+                commit: CommitUrlTemplate(
+                    "{{URLJoinPath \"https://github.com/org/repo\" \"commit\" .Version}}"
+                        .to_owned()
+                ),
+                file: FileUrlTemplate(
+                    "{{URLJoinPath \"https://github.com/org/repo\" \"blob\" .Version .Path}}"
+                        .to_owned()
+                ),
+                line: LineFragmentTemplate("#L{{.LineNumber}}".to_owned()),
+            }
+        );
+    }
+
+    #[test]
+    fn ssh_git_url_becomes_https_without_user() {
+        let templates = WebUrlType::Gitlab.templates(&url("ssh+git://git@gitlab.com/org/repo"));
+        assert_eq!(
+            templates.url,
+            RepoUrl("https://gitlab.com/org/repo".to_owned())
+        );
+        assert_eq!(
+            templates.commit,
+            CommitUrlTemplate(
+                "{{URLJoinPath \"https://gitlab.com/org/repo\" \"-/commit\" .Version}}".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn other_schemes_keep_their_user() {
+        let templates = WebUrlType::Github.templates(&url("https://me@github.com/org/repo"));
+        assert_eq!(
+            templates.url,
+            RepoUrl("https://me@github.com/org/repo".to_owned())
+        );
+    }
+
+    #[test]
+    fn templates_follow_each_hosting_site_layout() {
+        let base = "https://example.com/r";
+        let join = |elems: &str| format!("{{{{URLJoinPath \"{base}\"{elems}}}}}");
+        let expected = [
+            (
+                WebUrlType::Gitiles,
+                join(" \"+\" .Version"),
+                join(" \"+\" .Version .Path"),
+                "#{{.LineNumber}}".to_owned(),
+            ),
+            (
+                WebUrlType::Cgit,
+                join(" \"commit\"") + "/?id={{.Version}}",
+                join(" \"tree\" .Path") + "/?id={{.Version}}",
+                "#n{{.LineNumber}}".to_owned(),
+            ),
+            (
+                WebUrlType::Gitweb,
+                format!("{base};a=commit;h={{{{.Version}}}}"),
+                format!("{base};a=blob;f={{{{.Path}}}};hb={{{{.Version}}}}"),
+                "#l{{.LineNumber}}".to_owned(),
+            ),
+            (
+                WebUrlType::SourceBazelBuild,
+                format!("{base}/%2B/{{{{.Version}}}}"),
+                format!("{base}/%2B/{{{{.Version}}}}:{{{{.Path}}}}"),
+                ";l={{.LineNumber}}".to_owned(),
+            ),
+            (
+                WebUrlType::BitbucketServer,
+                join(" \"commits\" .Version"),
+                join(" .Path") + "?at={{.Version}}",
+                "#{{.LineNumber}}".to_owned(),
+            ),
+            (
+                WebUrlType::BitbucketCloud,
+                join(" \"commits\" .Version"),
+                join(" \"src\" .Version .Path"),
+                "#{{.LineNumber}}".to_owned(),
+            ),
+            (
+                WebUrlType::AzureDevops,
+                join(" \"commit\" .Version"),
+                join("") + "?path=/{{.Path}}&version=GC{{.Version}}&_a=contents",
+                "&line={{.LineNumber}}&lineEnd={{.LineNumber}}&lineStartColumn=1&lineEndColumn=200"
+                    .to_owned(),
+            ),
+            (
+                WebUrlType::Gitlab,
+                join(" \"-/commit\" .Version"),
+                join(" \"-/blob\" .Version .Path"),
+                "#L{{.LineNumber}}".to_owned(),
+            ),
+            (
+                WebUrlType::Gitea,
+                join(" \"commit\" .Version"),
+                join(" \"src/commit\" .Version .Path") + "?display=source",
+                "#L{{.LineNumber}}".to_owned(),
+            ),
+        ];
+        for (kind, commit, file, line) in expected {
+            assert_eq!(
+                kind.templates(&url(base)),
+                WebTemplates {
+                    url: RepoUrl(base.to_owned()),
+                    commit: CommitUrlTemplate(commit),
+                    file: FileUrlTemplate(file),
+                    line: LineFragmentTemplate(line),
+                },
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn quote_escapes_quotes_backslashes_and_named_controls() {
+        assert_eq!(
+            WebUrlType::quote("a\"b\\c\n\t\r\u{7}\u{8}\u{b}\u{c}"),
+            "\"a\\\"b\\\\c\\n\\t\\r\\a\\b\\v\\f\""
+        );
+    }
+
+    #[test]
+    fn quote_hex_escapes_other_controls_and_delete() {
+        assert_eq!(WebUrlType::quote("\u{1}\u{7f}"), "\"\\x01\\x7f\"");
+    }
+
+    #[test]
+    fn quote_keeps_printable_unicode() {
+        assert_eq!(
+            WebUrlType::quote("caf\u{e9} \u{65e5}"),
+            "\"caf\u{e9} \u{65e5}\""
+        );
+    }
+
+    #[test]
+    fn quote_escapes_unprintable_unicode_by_width() {
+        assert_eq!(WebUrlType::quote("\u{200b}"), "\"\\u200b\"");
+        assert_eq!(WebUrlType::quote("\u{e0001}"), "\"\\U000e0001\"");
+    }
+}

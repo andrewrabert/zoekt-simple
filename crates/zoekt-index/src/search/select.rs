@@ -139,3 +139,117 @@ impl Loaded {
         Filtered { shards, coverage }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::set::ShardSet;
+    use crate::search::set::tests::{alpha_and_beta, loaded, repository, shard_file};
+    use zoekt_query::{RepoId, RepoIds, RepoSet};
+
+    fn selected(set: &ShardSet, q: Q) -> (Vec<String>, String) {
+        let Selection { shards, q } = loaded(set).select(q);
+        let names = shards
+            .iter()
+            .flat_map(|shard| {
+                shard
+                    .repos()
+                    .map(|repo| repo.name.0.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        (names, q.to_string())
+    }
+
+    fn parsed(query: &str) -> Q {
+        query.parse().unwrap()
+    }
+
+    #[test]
+    fn query_without_repository_filter_visits_every_shard() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = alpha_and_beta(dir.path());
+        let (names, q) = selected(&set, parsed("foo"));
+        assert_eq!(names, ["alpha", "beta"]);
+        assert_eq!(q, parsed("foo").to_string());
+    }
+
+    #[test]
+    fn repository_regexp_selects_shards_and_drops_the_satisfied_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = alpha_and_beta(dir.path());
+        let (names, q) = selected(&set, parsed("repo:alp foo"));
+        assert_eq!(names, ["alpha"]);
+        assert_eq!(q, parsed("foo").to_string());
+    }
+
+    #[test]
+    fn bare_repository_filter_selects_and_simplifies_to_match_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = alpha_and_beta(dir.path());
+        let (names, q) = selected(&set, parsed("repo:beta"));
+        assert_eq!(names, ["beta"]);
+        assert_eq!(q, Q::Const(Const::MatchAll).to_string());
+    }
+
+    #[test]
+    fn filter_matching_nothing_selects_no_shard_and_keeps_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = alpha_and_beta(dir.path());
+        let q = parsed("repo:gamma foo");
+        let expected = q.to_string();
+        let (names, q) = selected(&set, q);
+        assert!(names.is_empty());
+        assert_eq!(q, expected);
+    }
+
+    #[test]
+    fn repository_set_and_id_filters_select_by_name_and_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = alpha_and_beta(dir.path());
+        let by_name = Q::And(vec![
+            Q::RepoSet(RepoSet::from_iter(["beta".to_owned()])),
+            parsed("foo"),
+        ]);
+        assert_eq!(selected(&set, by_name).0, ["beta"]);
+
+        let by_id = Q::And(vec![
+            Q::RepoIds(RepoIds::from_iter([RepoId::from(1)])),
+            parsed("foo"),
+        ]);
+        assert_eq!(
+            selected(&set, by_id),
+            (vec!["alpha".to_owned()], parsed("foo").to_string())
+        );
+    }
+
+    #[test]
+    fn only_the_first_repository_filter_selects() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = alpha_and_beta(dir.path());
+        let q = Q::And(vec![
+            Q::RepoSet(RepoSet::from_iter(["alpha".to_owned(), "beta".to_owned()])),
+            Q::RepoSet(RepoSet::from_iter(["beta".to_owned()])),
+        ]);
+        let (names, q) = selected(&set, q);
+        assert_eq!(names, ["alpha", "beta"]);
+        assert_eq!(
+            q,
+            Q::RepoSet(RepoSet::from_iter(["beta".to_owned()])).to_string()
+        );
+    }
+
+    #[test]
+    fn shards_without_live_repositories_are_never_selected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut gone = repository("gone", 3);
+        gone.tombstone = crate::Tombstone::Tombstoned;
+        let set = ShardSet::new();
+        set.load(vec![shard_file(dir.path(), gone, &[("a", "foo\n")])]);
+        let q = Q::And(vec![
+            Q::RepoSet(RepoSet::from_iter(["gone".to_owned()])),
+            parsed("foo"),
+        ]);
+        assert!(loaded(&set).select(q).shards.is_empty());
+    }
+}

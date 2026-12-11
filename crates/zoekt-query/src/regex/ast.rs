@@ -335,3 +335,267 @@ impl PartialEq for Regexp {
 }
 
 impl Eq for Regexp {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regex::class::RuneRange;
+
+    fn literal(s: &str, flags: Flags) -> Regexp {
+        Regexp {
+            flags,
+            node: Node::Literal(Literal::from(s)),
+        }
+    }
+
+    #[test]
+    fn flag_state_reports_any_shared_bit() {
+        assert_eq!(Flags::PERL.state(Flags::ONE_LINE), FlagState::Set);
+        assert_eq!(Flags::PERL.state(Flags::FOLD_CASE), FlagState::Clear);
+        assert_eq!(Flags::MATCH_NL.state(Flags::DOT_NL), FlagState::Set);
+        assert_eq!(Flags::POSIX.state(Flags::PERL), FlagState::Clear);
+        assert_eq!(Flags::default(), Flags::POSIX);
+    }
+
+    #[test]
+    fn bitor_combines_flags() {
+        let flags = Flags::FOLD_CASE | Flags::DOT_NL;
+        assert_eq!(flags, Flags(0b1001));
+        assert_eq!(flags.state(Flags::FOLD_CASE), FlagState::Set);
+        assert_eq!(flags.state(Flags::NON_GREEDY), FlagState::Clear);
+    }
+
+    #[test]
+    fn case_orbit_includes_kelvin_sign_for_k() {
+        assert_eq!(
+            Rune::from('k').case_orbit().runes(),
+            [Rune::from('K'), Rune::from('k'), Rune(0x212A)]
+        );
+    }
+
+    #[test]
+    fn case_orbit_includes_long_s_for_s() {
+        assert_eq!(
+            Rune::from('S').case_orbit().runes(),
+            [Rune::from('S'), Rune::from('s'), Rune(0x17F)]
+        );
+    }
+
+    #[test]
+    fn case_orbit_of_uncased_rune_is_itself() {
+        assert_eq!(Rune::from('1').case_orbit().runes(), [Rune::from('1')]);
+    }
+
+    #[test]
+    fn case_orbit_of_surrogate_is_itself() {
+        assert_eq!(Rune(0xD800).case_orbit().runes(), [Rune(0xD800)]);
+    }
+
+    #[test]
+    fn case_orbit_includes_every_sigma_form() {
+        assert_eq!(
+            Rune::from('σ').case_orbit().runes(),
+            [Rune(0x3A3), Rune(0x3C2), Rune(0x3C3)]
+        );
+    }
+
+    #[test]
+    fn case_orbit_excludes_multi_rune_equivalents() {
+        // ŉ upper-cases to "ʼN", which is not a single rune.
+        assert_eq!(Rune::from('ŉ').case_orbit().runes(), [Rune::from('ŉ')]);
+    }
+
+    #[test]
+    fn lowers_runes_with_simple_mapping() {
+        assert_eq!(Rune::from('A').to_lower(), Rune::from('a'));
+        assert_eq!(Rune::from('Δ').to_lower(), Rune::from('δ'));
+        assert_eq!(Rune::from('a').to_lower(), Rune::from('a'));
+        assert_eq!(Rune(0xD800).to_lower(), Rune(0xD800));
+    }
+
+    #[test]
+    fn upper_case_is_category_lu_only() {
+        assert_eq!(Rune::from('A').case(), RuneCase::Upper);
+        assert_eq!(Rune::from('Δ').case(), RuneCase::Upper);
+        assert_eq!(Rune::from('a').case(), RuneCase::NotUpper);
+        assert_eq!(Rune::from('1').case(), RuneCase::NotUpper);
+        // Titlecase ǅ is Lt, not Lu.
+        assert_eq!(Rune::from('ǅ').case(), RuneCase::NotUpper);
+    }
+
+    #[test]
+    fn printability_follows_go_is_print() {
+        for c in ['a', ' ', '☺', '!', '\u{301}'] {
+            assert_eq!(
+                Rune::from(c).printability(),
+                Printability::Printable,
+                "{c:?}"
+            );
+        }
+        for rune in [0x0A, 0x7F, 0xA0, 0x200B, 0xD800, 0x3000] {
+            assert_eq!(
+                Rune(rune).printability(),
+                Printability::Unprintable,
+                "{rune:x}"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_round_trips_through_string() {
+        let literal = Literal::from("héllo");
+        assert_eq!(literal.0.len(), 5);
+        assert_eq!(String::from(&literal), "héllo");
+    }
+
+    #[test]
+    fn literal_with_invalid_rune_becomes_replacement_character() {
+        let literal = Literal(vec![Rune::from('a'), Rune(0xD800), Rune(0x11_0000)]);
+        assert_eq!(String::from(&literal), "a\u{FFFD}\u{FFFD}");
+    }
+
+    #[test]
+    fn rune_converts_to_and_from_char_and_u32() {
+        assert_eq!(u32::from(Rune::from('é')), 0xE9);
+    }
+
+    #[test]
+    fn subs_lists_direct_subexpressions() {
+        let a = literal("a", Flags::default());
+        let star = Regexp {
+            flags: Flags::default(),
+            node: Node::Star(Box::new(a.clone())),
+        };
+        assert_eq!(star.subs(), std::slice::from_ref(&a));
+        let concat = Regexp {
+            flags: Flags::default(),
+            node: Node::Concat(vec![a.clone(), star.clone()]),
+        };
+        assert_eq!(concat.subs(), [a.clone(), star]);
+        assert!(a.subs().is_empty());
+    }
+
+    #[test]
+    fn rune_len_counts_literal_runes_and_two_per_class_range() {
+        assert_eq!(literal("abc", Flags::default()).rune_len(), 3);
+        let class = Regexp {
+            flags: Flags::default(),
+            node: Node::CharClass(CharClass(vec![
+                RuneRange {
+                    lo: Rune::from('a'),
+                    hi: Rune::from('c'),
+                },
+                RuneRange {
+                    lo: Rune::from('x'),
+                    hi: Rune::from('x'),
+                },
+            ])),
+        };
+        assert_eq!(class.rune_len(), 4);
+        let any = Regexp {
+            flags: Flags::default(),
+            node: Node::AnyChar,
+        };
+        assert_eq!(any.rune_len(), 0);
+    }
+
+    #[test]
+    fn op_order_follows_go_op_values() {
+        assert_eq!(Node::NoMatch.op_order(), 1);
+        assert_eq!(Node::Literal(Literal(vec![])).op_order(), 3);
+        assert_eq!(Node::CharClass(CharClass::default()).op_order(), 4);
+        assert_eq!(Node::AnyChar.op_order(), 6);
+        assert_eq!(Node::Alternate(vec![]).op_order(), 19);
+    }
+
+    #[test]
+    fn equality_compares_fold_flag_of_literals() {
+        assert_ne!(
+            literal("a", Flags::FOLD_CASE),
+            literal("a", Flags::default())
+        );
+        assert_eq!(literal("a", Flags::PERL), literal("a", Flags::default()));
+        assert_ne!(literal("a", Flags::PERL), literal("b", Flags::PERL));
+    }
+
+    #[test]
+    fn equality_compares_greediness_of_repetitions() {
+        let star = |flags| Regexp {
+            flags,
+            node: Node::Star(Box::new(literal("a", Flags::default()))),
+        };
+        assert_ne!(star(Flags::NON_GREEDY), star(Flags::default()));
+        assert_eq!(star(Flags::PERL), star(Flags::default()));
+    }
+
+    #[test]
+    fn equality_compares_repeat_bounds() {
+        let repeat = |min, max| Regexp {
+            flags: Flags::default(),
+            node: Node::Repeat {
+                sub: Box::new(literal("a", Flags::default())),
+                min,
+                max,
+            },
+        };
+        assert_eq!(
+            repeat(1, RepeatMax::Bounded(2)),
+            repeat(1, RepeatMax::Bounded(2))
+        );
+        assert_ne!(
+            repeat(1, RepeatMax::Bounded(2)),
+            repeat(1, RepeatMax::Unbounded)
+        );
+        assert_ne!(
+            repeat(1, RepeatMax::Bounded(2)),
+            repeat(0, RepeatMax::Bounded(2))
+        );
+    }
+
+    #[test]
+    fn equality_distinguishes_dollar_from_end_of_text_escape() {
+        let end = |flags| Regexp {
+            flags,
+            node: Node::EndText,
+        };
+        assert_ne!(end(Flags::WAS_DOLLAR), end(Flags::default()));
+        assert_eq!(end(Flags::WAS_DOLLAR | Flags::PERL), end(Flags::WAS_DOLLAR));
+    }
+
+    #[test]
+    fn equality_compares_capture_index_and_name() {
+        let capture = |index, name| Regexp {
+            flags: Flags::default(),
+            node: Node::Capture {
+                index: CaptureIndex(index),
+                name,
+                sub: Box::new(literal("a", Flags::default())),
+            },
+        };
+        assert_eq!(
+            capture(1, CaptureName::Unnamed),
+            capture(1, CaptureName::Unnamed)
+        );
+        assert_ne!(
+            capture(1, CaptureName::Unnamed),
+            capture(2, CaptureName::Unnamed)
+        );
+        assert_ne!(
+            capture(1, CaptureName::Unnamed),
+            capture(1, CaptureName::Named("x".to_owned()))
+        );
+    }
+
+    #[test]
+    fn equality_of_operand_free_nodes_ignores_flags() {
+        let node = |node, flags| Regexp { flags, node };
+        assert_eq!(
+            node(Node::BeginLine, Flags::PERL),
+            node(Node::BeginLine, Flags::default())
+        );
+        assert_ne!(
+            node(Node::BeginLine, Flags::default()),
+            node(Node::EndLine, Flags::default())
+        );
+    }
+}

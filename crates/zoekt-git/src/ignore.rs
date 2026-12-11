@@ -77,3 +77,136 @@ impl IgnoreMatcher {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bstr::BString;
+
+    use super::*;
+
+    fn verdict(matcher: &IgnoreMatcher, path: &str) -> IgnoreVerdict {
+        matcher.matches(&TreePath::from(BString::from(path)))
+    }
+
+    #[test]
+    fn empty_file_keeps_everything() {
+        let matcher = IgnoreMatcher::parse(b"").expect("an empty file parses");
+        assert_eq!(verdict(&matcher, "a.go"), IgnoreVerdict::Kept);
+    }
+
+    #[test]
+    fn default_matcher_keeps_everything() {
+        assert_eq!(
+            verdict(&IgnoreMatcher::default(), "a.go"),
+            IgnoreVerdict::Kept
+        );
+    }
+
+    #[test]
+    fn skips_blank_lines_and_comments() {
+        let matcher = IgnoreMatcher::parse(b"# vendor\n\n   \n").expect("comments parse");
+        assert_eq!(verdict(&matcher, "vendor/a.go"), IgnoreVerdict::Kept);
+        assert_eq!(verdict(&matcher, "# vendor"), IgnoreVerdict::Kept);
+    }
+
+    #[test]
+    fn plain_directory_pattern_ignores_everything_below_it() {
+        let matcher = IgnoreMatcher::parse(b"vendor/\n").expect("the pattern parses");
+        assert_eq!(verdict(&matcher, "vendor/a.go"), IgnoreVerdict::Ignored);
+        assert_eq!(
+            verdict(&matcher, "vendor/deep/b.go"),
+            IgnoreVerdict::Ignored
+        );
+        assert_eq!(verdict(&matcher, "src/vendor/a.go"), IgnoreVerdict::Kept);
+    }
+
+    #[test]
+    fn plain_pattern_without_slash_ignores_paths_with_that_prefix() {
+        let matcher = IgnoreMatcher::parse(b"node_modules").expect("the pattern parses");
+        assert_eq!(
+            verdict(&matcher, "node_modules/x.js"),
+            IgnoreVerdict::Ignored
+        );
+        assert_eq!(
+            verdict(&matcher, "node_modules_extra"),
+            IgnoreVerdict::Ignored
+        );
+        assert_eq!(
+            verdict(&matcher, "web/node_modules/x.js"),
+            IgnoreVerdict::Kept
+        );
+    }
+
+    #[test]
+    fn leading_slash_is_dropped() {
+        let matcher = IgnoreMatcher::parse(b"/build/").expect("the pattern parses");
+        assert_eq!(verdict(&matcher, "build/out.o"), IgnoreVerdict::Ignored);
+    }
+
+    #[test]
+    fn wildcard_pattern_gets_no_implicit_suffix() {
+        let matcher = IgnoreMatcher::parse(b"*.min.js").expect("the pattern parses");
+        assert_eq!(verdict(&matcher, "app.min.js"), IgnoreVerdict::Ignored);
+        assert_eq!(verdict(&matcher, "app.min.js.map"), IgnoreVerdict::Kept);
+        assert_eq!(verdict(&matcher, "dist/app.min.js"), IgnoreVerdict::Kept);
+    }
+
+    #[test]
+    fn pattern_with_a_dot_matches_exactly() {
+        let matcher = IgnoreMatcher::parse(b"docs/README.md").expect("the pattern parses");
+        assert_eq!(verdict(&matcher, "docs/README.md"), IgnoreVerdict::Ignored);
+        assert_eq!(verdict(&matcher, "docs/README.md/x"), IgnoreVerdict::Kept);
+    }
+
+    #[test]
+    fn trims_carriage_returns_and_surrounding_whitespace() {
+        let matcher = IgnoreMatcher::parse(b"  third_party \r\nbuild\r\n").expect("lines parse");
+        assert_eq!(verdict(&matcher, "third_party/x"), IgnoreVerdict::Ignored);
+        assert_eq!(verdict(&matcher, "build/x"), IgnoreVerdict::Ignored);
+    }
+
+    #[test]
+    fn any_matching_pattern_ignores_the_path() {
+        let matcher = IgnoreMatcher::parse(b"a/\nb/\n").expect("lines parse");
+        assert_eq!(verdict(&matcher, "a/x"), IgnoreVerdict::Ignored);
+        assert_eq!(verdict(&matcher, "b/x"), IgnoreVerdict::Ignored);
+        assert_eq!(verdict(&matcher, "c/x"), IgnoreVerdict::Kept);
+    }
+
+    #[test]
+    fn invalid_glob_fails_the_parse() {
+        assert_eq!(
+            IgnoreMatcher::parse(b"ok/\n[\n").map(|_| ()),
+            Err(IgnoreParseError::Glob(GlobError::UnexpectedEof))
+        );
+    }
+
+    #[test]
+    fn line_of_the_scanner_limit_fails_as_too_long() {
+        let content = vec![b'a'; MAX_LINE];
+        assert_eq!(
+            IgnoreMatcher::parse(&content).map(|_| ()),
+            Err(IgnoreParseError::TokenTooLong)
+        );
+    }
+
+    #[test]
+    fn line_just_below_the_scanner_limit_parses() {
+        let mut content = vec![b'a'; MAX_LINE - 1];
+        content.push(b'\n');
+        let matcher = IgnoreMatcher::parse(&content).expect("the line fits");
+        let mut path = "a".repeat(MAX_LINE - 1);
+        path.push_str("/x");
+        assert_eq!(verdict(&matcher, &path), IgnoreVerdict::Ignored);
+    }
+
+    #[test]
+    fn too_long_comment_line_still_fails() {
+        let mut content = b"#".to_vec();
+        content.extend(vec![b'a'; MAX_LINE]);
+        assert_eq!(
+            IgnoreMatcher::parse(&content).map(|_| ()),
+            Err(IgnoreParseError::TokenTooLong)
+        );
+    }
+}

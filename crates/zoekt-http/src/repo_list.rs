@@ -127,3 +127,153 @@ impl RepoRow {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zoekt_index::{CommitUrlTemplate, IndexMetadata, RepoUrl, Repository, RepositoryBranch};
+
+    use crate::last_input::QueryText;
+
+    fn branch(name: &str, version: &str) -> RepositoryBranch {
+        RepositoryBranch {
+            name: BranchName(name.to_owned()),
+            version: CommitId(version.to_owned()),
+        }
+    }
+
+    fn entry(name: &str, content_bytes: u64, template: &str) -> RepoListEntry {
+        let mut repository = Repository::default();
+        repository.name = RepoName(name.to_owned());
+        repository.url = RepoUrl(format!("https://example.com/{name}"));
+        repository.commit_url_template = CommitUrlTemplate(template.to_owned());
+        repository.branches = GoVec::from(vec![branch("main", "abc123"), branch("dev", "def456")]);
+        RepoListEntry {
+            repository,
+            index_metadata: IndexMetadata::default(),
+            stats: RepoStats {
+                repos: 1,
+                shards: 2,
+                documents: 3,
+                content_bytes,
+                index_bytes: 5,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn request(order: &str, num: &str) -> RepoListRequest {
+        RepoListRequest {
+            query_text: QueryText::from("r:x"),
+            q: "r:x".parse().unwrap(),
+            order: order.parse().unwrap(),
+            limit: RepoLimit::from(num),
+        }
+    }
+
+    fn list(entries: Vec<RepoListEntry>) -> RepoList {
+        RepoList {
+            repos: ListedRepos::Entries(entries),
+            ..Default::default()
+        }
+    }
+
+    fn names(input: &RepoListInput) -> Vec<&str> {
+        input
+            .repos
+            .iter()
+            .map(|repo| repo.name.0.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn lists_every_repository_in_order_when_unlimited() {
+        let input = RepoListInput::new(
+            request("revsize", ""),
+            list(vec![
+                entry("a", 10, ""),
+                entry("b", 30, ""),
+                entry("c", 20, ""),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(names(&input), ["b", "c", "a"]);
+        assert_eq!(input.last.num, MaxResults(0));
+        assert_eq!(input.last.query, QueryText::from("r:x"));
+        assert_eq!(input.last.auto_focus, AutoFocus::Focused);
+    }
+
+    #[test]
+    fn statistics_cover_every_listed_repository_before_truncation() {
+        let input = RepoListInput::new(
+            request("name", "1"),
+            list(vec![entry("b", 10, ""), entry("a", 30, "")]),
+        )
+        .unwrap();
+        assert_eq!(names(&input), ["a"]);
+        assert_eq!(input.last.num, MaxResults(1));
+        assert_eq!(input.stats.repos, 2);
+        assert_eq!(input.stats.shards, 4);
+        assert_eq!(input.stats.documents, 6);
+        assert_eq!(input.stats.content_bytes, 40);
+        assert_eq!(input.stats.index_bytes, 10);
+    }
+
+    #[test]
+    fn limit_above_the_count_reports_the_count_shown() {
+        let input =
+            RepoListInput::new(request("name", "10"), list(vec![entry("a", 1, "")])).unwrap();
+        assert_eq!(names(&input), ["a"]);
+        assert_eq!(input.last.num, MaxResults(1));
+    }
+
+    #[test]
+    fn unset_repository_list_is_empty() {
+        let input = RepoListInput::new(request("name", "5"), RepoList::default()).unwrap();
+        assert!(input.repos.is_empty());
+        assert_eq!(input.stats.repos, 0);
+        assert_eq!(input.last.num, MaxResults(0));
+    }
+
+    #[test]
+    fn row_shows_repository_details() {
+        let row = RepoRow::new(&entry("a", 7, "")).unwrap();
+        assert_eq!(row.name, RepoName("a".to_owned()));
+        assert_eq!(row.url, RepoUrl("https://example.com/a".to_owned()));
+        assert_eq!(row.files, 3);
+        assert_eq!(row.size, 7);
+        assert_eq!(row.memory_size, 5);
+        assert_eq!(row.metadata, RepoMetadata::Unset);
+    }
+
+    #[test]
+    fn branches_link_their_commit_through_the_template() {
+        let row =
+            RepoRow::new(&entry("a", 1, "https://example.com/a/commit/{{.Version}}")).unwrap();
+        let branches: Vec<(&str, &str, &str)> = row
+            .branches
+            .iter()
+            .map(|b| (b.name.0.as_str(), b.version.0.as_str(), b.url.0.as_str()))
+            .collect();
+        assert_eq!(
+            branches,
+            [
+                ("main", "abc123", "https://example.com/a/commit/abc123"),
+                ("dev", "def456", "https://example.com/a/commit/def456"),
+            ]
+        );
+    }
+
+    #[test]
+    fn unparsable_template_leaves_commit_links_empty() {
+        let row = RepoRow::new(&entry("a", 1, "https://x/{{.Version")).unwrap();
+        assert_eq!(row.branches.len(), 2);
+        assert!(row.branches.iter().all(|b| b.url == CommitUrl::default()));
+    }
+
+    #[test]
+    fn template_naming_an_unknown_branch_field_fails() {
+        let err = RepoRow::new(&entry("a", 1, "https://x/{{.Commit}}")).unwrap_err();
+        assert!(matches!(err, PageError::CommitUrl(_)), "{err:?}");
+    }
+}

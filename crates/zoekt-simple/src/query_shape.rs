@@ -18,3 +18,37 @@ impl From<&Q> for QueryShape {
         shape
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(query: &str) -> QueryShape {
+        QueryShape::from(&query.parse::<Q>().unwrap())
+    }
+
+    #[test]
+    fn repo_filters_alone_are_repo_only() {
+        for query in ["r:core", "repo:github.com/org/", "r:a or r:b", "r:a r:b"] {
+            assert_eq!(shape(query), QueryShape::RepoOnly, "{query}");
+        }
+    }
+
+    #[test]
+    fn any_content_or_file_filter_is_general() {
+        for query in [
+            "needle",
+            "r:core needle",
+            "r:core f:main.go",
+            "r:core lang:go",
+            "sym:Foo",
+        ] {
+            assert_eq!(shape(query), QueryShape::General, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_negated_repo_filter_is_still_repo_only() {
+        assert_eq!(shape("-r:vendor"), QueryShape::RepoOnly);
+    }
+}

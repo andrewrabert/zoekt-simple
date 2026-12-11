@@ -236,3 +236,218 @@ impl Server {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use tower::ServiceExt;
+    use zoekt_index::IndexDir;
+
+    struct Reply {
+        status: StatusCode,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    }
+
+    impl Reply {
+        fn text(&self) -> &str {
+            std::str::from_utf8(&self.body).unwrap()
+        }
+
+        fn json(&self) -> serde_json::Value {
+            serde_json::from_slice(&self.body).unwrap()
+        }
+    }
+
+    async fn send(method: Method, uri: &str) -> Reply {
+        let dir = tempfile::tempdir().unwrap();
+        let searcher = Arc::new(DirectorySearcher::new(IndexDir::from(
+            dir.path().to_path_buf(),
+        )));
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        let response = Server::new(searcher)
+            .into_router()
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .map(|value| value.to_str().unwrap().to_owned());
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
+        Reply {
+            status,
+            content_type,
+            body,
+        }
+    }
+
+    async fn get(uri: &str) -> Reply {
+        send(Method::GET, uri).await
+    }
+
+    const HTML: Option<&str> = Some("text/html; charset=utf-8");
+    const PLAIN: Option<&str> = Some("text/plain; charset=utf-8");
+
+    #[tokio::test]
+    async fn robots_disallow_search() {
+        let reply = get("/robots.txt").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.content_type.as_deref(), PLAIN);
+        assert_eq!(reply.text(), "\nuser-agent: *\ndisallow: /search\n");
+    }
+
+    #[tokio::test]
+    async fn readyz_is_always_ready() {
+        let reply = get("/readyz").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(reply.body.is_empty());
+    }
+
+    #[tokio::test]
+    async fn healthz_answers_a_search_result() {
+        let reply = get("/healthz").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.content_type.as_deref(), Some("application/json"));
+        assert_eq!(reply.json()["Files"], serde_json::json!(null));
+    }
+
+    #[tokio::test]
+    async fn search_without_query_is_a_teapot() {
+        let reply = get("/search").await;
+        assert_eq!(reply.status, StatusCode::IM_A_TEAPOT);
+        assert_eq!(reply.content_type.as_deref(), PLAIN);
+        assert_eq!(reply.text(), "no query found\n");
+    }
+
+    #[tokio::test]
+    async fn search_with_too_many_context_lines_is_a_teapot() {
+        let reply = get("/search?q=needle&ctx=11").await;
+        assert_eq!(reply.status, StatusCode::IM_A_TEAPOT);
+        assert_eq!(
+            reply.text(),
+            "number of context lines must be between 0 and 10\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn search_with_unknown_order_is_a_teapot() {
+        let reply = get("/search?q=r:x&order=bogus").await;
+        assert_eq!(reply.status, StatusCode::IM_A_TEAPOT);
+        assert_eq!(
+            reply.text(),
+            "unknown sort key \"bogus\", allowed [rev]name, [rev]time or [rev]size\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn file_search_renders_the_results_page() {
+        let reply = get("/search?q=needle").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.content_type.as_deref(), HTML);
+        assert!(reply.text().contains("needle"));
+    }
+
+    #[tokio::test]
+    async fn file_search_in_json_answers_the_result() {
+        let reply = get("/search?q=needle&num=3&format=json").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.content_type.as_deref(), Some("application/json"));
+        let value = reply.json();
+        assert!(value.get("repos").is_none());
+        assert_eq!(
+            value["result"]["Last"],
+            serde_json::json!({"Query": "needle", "Num": 3, "Ctx": 0, "AutoFocus": true, "Debug": false})
+        );
+        assert_eq!(value["result"]["FileMatches"], serde_json::json!(null));
+    }
+
+    #[tokio::test]
+    async fn repo_search_renders_the_repository_list() {
+        let reply = get("/search?q=r:foo").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.content_type.as_deref(), HTML);
+        assert!(reply.text().contains("Found 0 repositories"));
+    }
+
+    #[tokio::test]
+    async fn repo_search_in_json_answers_the_repository_list() {
+        let reply = get("/search?q=r:foo&format=json").await;
+        let value = reply.json();
+        assert!(value.get("result").is_none());
+        assert_eq!(value["repos"]["Repos"], serde_json::json!(null));
+        assert_eq!(value["repos"]["Last"]["Query"], serde_json::json!("r:foo"));
+    }
+
+    #[tokio::test]
+    async fn search_accepts_any_method() {
+        let reply = send(Method::POST, "/search?q=needle&format=json").await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn print_of_a_missing_file_is_ambiguous() {
+        let reply = get("/print?f=a.go&r=repo").await;
+        assert_eq!(reply.status, StatusCode::IM_A_TEAPOT);
+        assert_eq!(reply.content_type.as_deref(), PLAIN);
+        assert_eq!(reply.text(), "ambiguous result: []\n");
+    }
+
+    #[tokio::test]
+    async fn front_page_shows_the_search_box_with_the_query() {
+        let reply = get("/?q=hello").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.content_type.as_deref(), HTML);
+        let text = reply.text();
+        assert!(text.contains("<title>Zoekt, en gij zult spinazie eten</title>"));
+        assert!(text.contains("hello"));
+        assert!(text.contains("from 0 repositories."));
+    }
+
+    #[tokio::test]
+    async fn unknown_paths_show_the_search_box() {
+        let reply = get("/no/such/page").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert!(
+            reply
+                .text()
+                .contains("<title>Zoekt, en gij zult spinazie eten</title>")
+        );
+    }
+
+    #[tokio::test]
+    async fn about_page_renders() {
+        let reply = get("/about").await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.content_type.as_deref(), HTML);
+    }
+
+    #[tokio::test]
+    async fn api_is_mounted_beside_the_pages() {
+        let reply = get("/api/search").await;
+        assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[test]
+    fn print_finding_no_file_reports_ambiguity() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Arc::new(DirectorySearcher::new(IndexDir::from(
+            dir.path().to_path_buf(),
+        ))));
+        let request = PrintRequest::from(&QueryValues::from("f=a&r=b"));
+        let err = server
+            .print(&SearchContext::background(), &request)
+            .unwrap_err();
+        assert!(matches!(&err, PageError::Ambiguous(AmbiguousFiles(files)) if files.is_empty()));
+    }
+}

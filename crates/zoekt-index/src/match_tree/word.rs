@@ -129,3 +129,124 @@ impl WordMatchTree {
         state
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zoekt_query::{Case, Flags, Regexp, RegexpQuery, Scope};
+
+    use crate::match_tree::tests::{document, shard};
+
+    fn query(pattern: &str, case: Case) -> RegexpQuery {
+        RegexpQuery {
+            regexp: Regexp::parse(pattern, Flags::PERL).unwrap(),
+            case,
+            scope: Scope::Content,
+        }
+    }
+
+    #[test]
+    fn case_sensitive_bounded_literal_is_a_word() {
+        let WordForm::Word(word) = WordMatchTree::from_regexp(&query(r"\bfoo\b", Case::Sensitive))
+        else {
+            panic!("expected a word");
+        };
+        assert_eq!(word.word, b"foo");
+        assert_eq!(word.corpus, MatchSite::Content);
+    }
+
+    #[test]
+    fn captured_and_spaced_literals_are_words() {
+        for (pattern, expected) in [(r"\b(foo)\b", &b"foo"[..]), (r"\bfoo bar\b", b"foo bar")] {
+            let WordForm::Word(word) = WordMatchTree::from_regexp(&query(pattern, Case::Sensitive))
+            else {
+                panic!("expected {pattern} to be a word");
+            };
+            assert_eq!(word.word, expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn other_regexps_are_not_words() {
+        for (pattern, case) in [
+            (r"\bfoo\b", Case::Insensitive),
+            (r"(?i)\bfoo\b", Case::Sensitive),
+            (r"\b(?i:foo)\b", Case::Sensitive),
+            (r"\bfoo", Case::Sensitive),
+            (r"foo\b", Case::Sensitive),
+            (r"\bfoo\B", Case::Sensitive),
+            (r"\b-foo\b", Case::Sensitive),
+            (r"\bfoo-\b", Case::Sensitive),
+            (r"\bfo+\b", Case::Sensitive),
+            ("foo", Case::Sensitive),
+        ] {
+            assert!(
+                matches!(
+                    WordMatchTree::from_regexp(&query(pattern, case)),
+                    WordForm::NotWord
+                ),
+                "{pattern} {case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn finds_only_occurrences_bounded_by_non_word_bytes() {
+        let (_dir, shard) = shard(vec![document(
+            "a.txt",
+            "foo foobar barfoo foo_x foo.",
+            &["main"],
+        )]);
+        let WordForm::Word(mut word) =
+            WordMatchTree::from_regexp(&query(r"\bfoo\b", Case::Sensitive))
+        else {
+            panic!("expected a word");
+        };
+        let mut content = ContentProvider::new(&shard);
+        word.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(word.matches(&mut content, Cost::Regexp), MatchState::Found);
+        assert_eq!(
+            word.found()
+                .iter()
+                .map(|c| (c.byte_offset, c.len))
+                .collect::<Vec<_>>(),
+            vec![(ByteOffset(0), ByteLen(3)), (ByteOffset(24), ByteLen(3))]
+        );
+    }
+
+    #[test]
+    fn needs_regexp_cost_and_decides_once_per_document() {
+        let (_dir, shard) = shard(vec![
+            document("a.txt", "foobar\n", &["main"]),
+            document("b.txt", "a foo\n", &["main"]),
+        ]);
+        let WordForm::Word(mut word) =
+            WordMatchTree::from_regexp(&query(r"\bfoo\b", Case::Sensitive))
+        else {
+            panic!("expected a word");
+        };
+        let mut content = ContentProvider::new(&shard);
+        word.prepare(DocId(0));
+        content.set_document(DocId(0));
+        assert_eq!(
+            word.matches(&mut content, Cost::Content),
+            MatchState::NeedsHigherCost
+        );
+        assert_eq!(
+            word.matches(&mut content, Cost::Regexp),
+            MatchState::NotFound
+        );
+        assert_eq!(
+            word.matches(&mut content, Cost::Const),
+            MatchState::NotFound
+        );
+
+        word.prepare(DocId(1));
+        content.set_document(DocId(1));
+        assert_eq!(word.next_doc(), NextDoc::At(DocId(2)));
+        assert_eq!(word.matches(&mut content, Cost::Regexp), MatchState::Found);
+        assert_eq!(word.found()[0].byte_offset, ByteOffset(2));
+    }
+}

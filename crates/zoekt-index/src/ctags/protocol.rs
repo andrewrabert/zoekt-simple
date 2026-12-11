@@ -252,4 +252,181 @@ mod tests {
             format!(r#"{{"command":"generate-tags","filename":"{name}","size":7}}"#)
         );
     }
+
+    fn response(json: &str) -> Response {
+        Response::from(serde_json::from_str::<Reply>(json).expect("decodes"))
+    }
+
+    fn lines(input: &[u8]) -> Vec<Vec<u8>> {
+        let mut reader = ReplyLines::new(input);
+        let mut found = Vec::new();
+        loop {
+            match reader.next_line().expect("reads") {
+                ReplyLine::Line(line) | ReplyLine::Long(line) => found.push(line.to_vec()),
+                ReplyLine::End => return found,
+            }
+        }
+    }
+
+    /// A reader whose every read fails.
+    struct Broken;
+
+    impl io::Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("broken pipe"))
+        }
+    }
+
+    #[test]
+    fn decodes_completed_reply() {
+        assert_eq!(
+            response(r#"{"_type":"completed","command":"generate-tags"}"#),
+            Response::Completed
+        );
+    }
+
+    #[test]
+    fn decodes_tag_reply_with_scope_as_parent() {
+        assert_eq!(
+            response(
+                r#"{"_type":"tag","name":"Run","path":"a.go","language":"Go","line":12,"kind":"func","scope":"Server","scopeKind":"struct","file":true}"#
+            ),
+            Response::Tag(Tag {
+                name: "Run".to_owned(),
+                line: 12,
+                kind: "func".to_owned(),
+                parent: "Server".to_owned(),
+                parent_kind: "struct".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_tag_reply_missing_fields_as_empty() {
+        assert_eq!(
+            response(r#"{"_type":"tag","name":"x"}"#),
+            Response::Tag(Tag {
+                name: "x".to_owned(),
+                line: 0,
+                kind: String::new(),
+                parent: String::new(),
+                parent_kind: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn decodes_error_severity_from_fatal_flag() {
+        assert_eq!(
+            response(r#"{"_type":"error","message":"boom","fatal":true}"#),
+            Response::Error {
+                message: "boom".to_owned(),
+                severity: ErrorSeverity::Fatal,
+            }
+        );
+        assert_eq!(
+            response(r#"{"_type":"error","message":"meh"}"#),
+            Response::Error {
+                message: "meh".to_owned(),
+                severity: ErrorSeverity::Recoverable,
+            }
+        );
+    }
+
+    #[test]
+    fn keeps_other_reply_types() {
+        assert_eq!(
+            response(r#"{"_type":"program","name":"Universal Ctags","version":"6.0"}"#),
+            Response::Other("program".to_owned())
+        );
+        assert_eq!(response("{}"), Response::Other(String::new()));
+    }
+
+    #[test]
+    fn rejects_non_object_replies() {
+        assert!(serde_json::from_str::<Reply>("not json").is_err());
+        assert!(serde_json::from_str::<Reply>(r#"{"line":"twelve"}"#).is_err());
+    }
+
+    #[test]
+    fn reads_lines_skipping_empty_ones_and_trimming_carriage_returns() {
+        assert_eq!(
+            lines(b"one\r\n\n\r\ntwo\nlast"),
+            [b"one".to_vec(), b"two".to_vec(), b"last".to_vec()]
+        );
+    }
+
+    #[test]
+    fn stays_ended_after_the_input_ends() {
+        let mut reader = ReplyLines::new(&b"x\n"[..]);
+        assert_eq!(reader.next_line().expect("reads"), ReplyLine::Line(b"x"));
+        assert_eq!(reader.next_line().expect("reads"), ReplyLine::End);
+        assert_eq!(reader.next_line().expect("reads"), ReplyLine::End);
+    }
+
+    #[test]
+    fn marks_lines_that_overflow_the_read_buffer_as_long() {
+        let short = vec![b'a'; READ_BUFFER_SIZE - 1];
+        let long = vec![b'b'; READ_BUFFER_SIZE];
+        let input = [short.as_slice(), b"\n", long.as_slice(), b"\n"].concat();
+        let mut reader = ReplyLines::new(input.as_slice());
+        assert_eq!(
+            reader.next_line().expect("reads"),
+            ReplyLine::Line(short.as_slice())
+        );
+        assert_eq!(
+            reader.next_line().expect("reads"),
+            ReplyLine::Long(long.as_slice())
+        );
+    }
+
+    #[test]
+    fn skips_lines_longer_than_the_limit() {
+        let huge = vec![b'h'; MAX_LINE_SIZE + 1];
+        let input = [huge.as_slice(), b"\nafter\n"].concat();
+        assert_eq!(lines(&input), [b"after".to_vec()]);
+    }
+
+    #[test]
+    fn keeps_a_line_exactly_at_the_limit() {
+        let max = vec![b'm'; MAX_LINE_SIZE];
+        let input = [max.as_slice(), b"\n"].concat();
+        assert_eq!(lines(&input), [max]);
+    }
+
+    #[test]
+    fn limited_reader_skips_long_lines_until_reset() {
+        let long = vec![b'b'; READ_BUFFER_SIZE];
+        let input = [long.as_slice(), b"\nshort\n", long.as_slice(), b"\n"].concat();
+        let mut reader = ReplyLines::new(input.as_slice());
+        reader.limit_long_lines();
+        assert_eq!(
+            reader.next_line().expect("reads"),
+            ReplyLine::Line(b"short")
+        );
+        reader.reset_line_limit();
+        assert_eq!(
+            reader.next_line().expect("reads"),
+            ReplyLine::Long(long.as_slice())
+        );
+    }
+
+    #[test]
+    fn read_error_ends_the_stream() {
+        let mut reader = ReplyLines::new(io::BufReader::new(Broken));
+        assert_eq!(
+            reader.next_line().map_err(|error| error.to_string()),
+            Err("broken pipe".to_owned())
+        );
+        assert_eq!(reader.next_line().expect("ended"), ReplyLine::End);
+    }
+
+    #[test]
+    fn writes_generate_tags_request() {
+        let line = serde_json::to_string(&Request::generate_tags("dir/a.rs", 42)).expect("encodes");
+        assert_eq!(
+            line,
+            r#"{"command":"generate-tags","filename":"dir/a.rs","size":42}"#
+        );
+    }
 }

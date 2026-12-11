@@ -177,3 +177,275 @@ impl From<&str> for OutputMode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result_page::json::{JsonText, ResultPageJson};
+
+    fn line_match(number: u32, text: &str, before: &str, after: &str) -> zoekt_index::LineMatch {
+        let side = |lines: &str| match lines {
+            "" => zoekt_index::SurroundingLines::Absent,
+            lines => zoekt_index::SurroundingLines::Lines(lines.as_bytes().to_vec()),
+        };
+        zoekt_index::LineMatch {
+            line: text.as_bytes().to_vec(),
+            line_start: zoekt_index::ByteOffset(0),
+            line_end: zoekt_index::ByteOffset(0),
+            line_number: zoekt_index::LineNumber(number),
+            before: side(before),
+            after: side(after),
+            file_name: zoekt_index::MatchSite::Content,
+            score: 0.0,
+            debug_score: String::new(),
+            line_fragments: Default::default(),
+        }
+    }
+
+    fn file_match(repo: &str, name: &str, matches: zoekt_index::Matches) -> zoekt_index::FileMatch {
+        zoekt_index::FileMatch {
+            file_name: zoekt_index::FileName::from(name.as_bytes().to_vec()),
+            repository: zoekt_index::RepoName(repo.to_owned()),
+            sub_repository: zoekt_index::SubRepository::Root,
+            version: zoekt_index::FileVersion::Unbranched,
+            language: String::new(),
+            debug: String::new(),
+            branches: Vec::new(),
+            matches,
+            content: zoekt_index::FileContent::Omitted,
+            checksum: Default::default(),
+            score: 0.0,
+            repository_priority: 0.0,
+            repository_id: Default::default(),
+        }
+    }
+
+    fn search_result(
+        file_count: usize,
+        files: Vec<zoekt_index::FileMatch>,
+    ) -> zoekt_index::SearchResult {
+        let mut result = zoekt_index::SearchResult::default();
+        result.stats.file_count = file_count;
+        result.files = files.into();
+        result
+    }
+
+    fn repo_entry(name: &str) -> zoekt_index::RepoListEntry {
+        let mut repository = zoekt_index::Repository::default();
+        repository.name = zoekt_index::RepoName(name.to_owned());
+        zoekt_index::RepoListEntry {
+            repository,
+            index_metadata: Default::default(),
+            stats: Default::default(),
+        }
+    }
+
+    fn json(page: &ResultPage) -> String {
+        JsonText(&ResultPageJson::from(page)).to_string()
+    }
+
+    #[test]
+    fn parses_output_modes_with_lines_as_the_default() {
+        let cases = [
+            ("", OutputMode::Lines),
+            ("lines", OutputMode::Lines),
+            ("files", OutputMode::Files),
+            ("repos", OutputMode::Repos),
+            ("repos_detail", OutputMode::ReposDetail),
+            ("Lines", OutputMode::Unrecognized),
+            ("json", OutputMode::Unrecognized),
+        ];
+        for (text, mode) in cases {
+            assert_eq!(OutputMode::from(text), mode, "{text:?}");
+        }
+        assert_eq!(OutputMode::default(), OutputMode::Lines);
+    }
+
+    #[test]
+    fn plans_each_mode_and_query_shape() {
+        use QueryShape::{General, RepoOnly};
+        let cases = [
+            (
+                OutputMode::Lines,
+                RepoOnly,
+                SearchPlan::List(RepoListing::Names),
+            ),
+            (
+                OutputMode::Lines,
+                General,
+                SearchPlan::Search(MatchListing::Lines),
+            ),
+            (
+                OutputMode::Repos,
+                General,
+                SearchPlan::List(RepoListing::Names),
+            ),
+            (
+                OutputMode::Repos,
+                RepoOnly,
+                SearchPlan::List(RepoListing::Names),
+            ),
+            (
+                OutputMode::ReposDetail,
+                General,
+                SearchPlan::List(RepoListing::Details),
+            ),
+            (
+                OutputMode::ReposDetail,
+                RepoOnly,
+                SearchPlan::List(RepoListing::Details),
+            ),
+            (
+                OutputMode::Files,
+                General,
+                SearchPlan::Search(MatchListing::Files),
+            ),
+            (
+                OutputMode::Files,
+                RepoOnly,
+                SearchPlan::Search(MatchListing::Files),
+            ),
+            (
+                OutputMode::Unrecognized,
+                General,
+                SearchPlan::Search(MatchListing::Lines),
+            ),
+            (
+                OutputMode::Unrecognized,
+                RepoOnly,
+                SearchPlan::Search(MatchListing::Lines),
+            ),
+        ];
+        for (mode, shape, plan) in cases {
+            assert_eq!(mode.plan(shape), plan, "{mode:?} {shape:?}");
+        }
+    }
+
+    #[test]
+    fn repo_names_are_sorted_and_complete() {
+        let list = zoekt_index::RepoList {
+            repos: zoekt_index::ListedRepos::Entries(vec![
+                repo_entry("github.com/z/z"),
+                repo_entry("github.com/a/b"),
+                repo_entry("gitlab.com/m/n"),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(
+            json(&RepoListing::Names.page(&list)),
+            r#"{"results":["github.com/a/b","github.com/z/z","gitlab.com/m/n"],"returned":3,"total_matches":3,"truncated":false}"#
+        );
+    }
+
+    #[test]
+    fn repo_details_are_sorted_by_name() {
+        let list = zoekt_index::RepoList {
+            repos: zoekt_index::ListedRepos::Entries(vec![
+                repo_entry("b/b/b"),
+                repo_entry("a/a/a"),
+            ]),
+            ..Default::default()
+        };
+        assert_eq!(
+            json(&RepoListing::Details.page(&list)),
+            concat!(
+                r#"{"results":["#,
+                r#"{"name":"a/a/a","branches":[],"latest_commit_date":"0001-01-01T00:00:00Z","index_time":"0001-01-01T00:00:00Z"},"#,
+                r#"{"name":"b/b/b","branches":[],"latest_commit_date":"0001-01-01T00:00:00Z","index_time":"0001-01-01T00:00:00Z"}"#,
+                r#"],"returned":2,"total_matches":2,"truncated":false}"#
+            )
+        );
+    }
+
+    #[test]
+    fn an_unset_repo_list_is_an_empty_page() {
+        let list = zoekt_index::RepoList::default();
+        assert_eq!(
+            json(&RepoListing::Names.page(&list)),
+            r#"{"results":[],"returned":0,"total_matches":0,"truncated":false}"#
+        );
+    }
+
+    #[test]
+    fn files_are_unique_sorted_repo_colon_paths() {
+        let result = search_result(
+            7,
+            vec![
+                file_match("r", "z.go", zoekt_index::Matches::Lines(Vec::new())),
+                file_match("r", "a.go", zoekt_index::Matches::Lines(Vec::new())),
+                file_match("r", "z.go", zoekt_index::Matches::Lines(Vec::new())),
+            ],
+        );
+        assert_eq!(
+            json(&MatchListing::Files.page(&result)),
+            r#"{"results":["r:a.go","r:z.go"],"returned":3,"total_matches":7,"truncated":true}"#
+        );
+    }
+
+    #[test]
+    fn total_falls_back_to_the_returned_files() {
+        let result = search_result(
+            0,
+            vec![file_match(
+                "r",
+                "a.go",
+                zoekt_index::Matches::Lines(Vec::new()),
+            )],
+        );
+        assert_eq!(
+            json(&MatchListing::Files.page(&result)),
+            r#"{"results":["r:a.go"],"returned":1,"total_matches":1,"truncated":false}"#
+        );
+    }
+
+    #[test]
+    fn lines_merge_matches_with_their_context_into_ranges() {
+        let result = search_result(
+            2,
+            vec![
+                file_match(
+                    "r",
+                    "a.go",
+                    zoekt_index::Matches::Lines(vec![
+                        line_match(5, "match five\n", "three\nfour\n", "six\n"),
+                        line_match(6, "six match", "", "seven\n\n"),
+                    ]),
+                ),
+                file_match(
+                    "r",
+                    "b.go",
+                    zoekt_index::Matches::Lines(vec![line_match(1, "one", "", "")]),
+                ),
+                file_match(
+                    "r",
+                    "b.go",
+                    zoekt_index::Matches::Lines(vec![line_match(10, "ten", "", "")]),
+                ),
+            ],
+        );
+        assert_eq!(
+            json(&MatchListing::Lines.page(&result)),
+            concat!(
+                r#"{"results":{"#,
+                r#""r:a.go":{"3-8":"three\nfour\nmatch five\nsix match\nseven\n"},"#,
+                r#""r:b.go":{"1":"one","10":"ten"}"#,
+                r#"},"returned":3,"total_matches":2,"truncated":false}"#
+            )
+        );
+    }
+
+    #[test]
+    fn files_without_line_matches_are_left_out_of_lines() {
+        let result = search_result(
+            2,
+            vec![
+                file_match("r", "chunks.go", zoekt_index::Matches::Chunks(Vec::new())),
+                file_match("r", "empty.go", zoekt_index::Matches::Lines(Vec::new())),
+            ],
+        );
+        assert_eq!(
+            json(&MatchListing::Lines.page(&result)),
+            r#"{"results":{},"returned":2,"total_matches":2,"truncated":false}"#
+        );
+    }
+}

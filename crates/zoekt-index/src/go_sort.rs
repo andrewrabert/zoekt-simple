@@ -366,3 +366,114 @@ impl<T, F: FnMut(&T, &T) -> Ordering> Pdqsort<'_, T, F> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deterministic xorshift sequence, so each run sorts the same data.
+    fn scrambled(length: usize, modulus: u64) -> Vec<u64> {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        (0..length)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % modulus
+            })
+            .collect()
+    }
+
+    fn assert_sorts_like_std(mut data: Vec<u64>) {
+        let mut expected = data.clone();
+        expected.sort_unstable();
+        data.go_sort_by(|a, b| a.cmp(b));
+        assert_eq!(data, expected);
+    }
+
+    #[test]
+    fn empty_and_single_element_slices_are_unchanged() {
+        let mut empty: Vec<u8> = Vec::new();
+        empty.go_sort_by(|a, b| a.cmp(b));
+        assert!(empty.is_empty());
+
+        let mut single = vec![7];
+        single.go_sort_by(|a, b| a.cmp(b));
+        assert_eq!(single, vec![7]);
+    }
+
+    #[test]
+    fn short_slices_sort_stably_by_insertion() {
+        let mut pairs = vec![(2, 'a'), (1, 'b'), (2, 'c'), (1, 'd'), (0, 'e')];
+        pairs.go_sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            pairs,
+            vec![(0, 'e'), (1, 'b'), (1, 'd'), (2, 'a'), (2, 'c')]
+        );
+    }
+
+    #[test]
+    fn sorts_random_slices_of_every_pivot_strategy_size() {
+        for length in [13, 49, 50, 51, 200, 1000, 5000] {
+            assert_sorts_like_std(scrambled(length, u64::MAX));
+        }
+    }
+
+    #[test]
+    fn sorts_slices_with_many_duplicates() {
+        assert_sorts_like_std(scrambled(2000, 3));
+        assert_sorts_like_std(vec![5; 300]);
+    }
+
+    #[test]
+    fn sorts_already_sorted_and_reversed_slices() {
+        assert_sorts_like_std((0..500).collect());
+        assert_sorts_like_std((0..500).rev().collect());
+    }
+
+    #[test]
+    fn sorts_nearly_sorted_slices() {
+        let mut data: Vec<u64> = (0..300).collect();
+        data.swap(10, 11);
+        data.swap(150, 290);
+        assert_sorts_like_std(data);
+    }
+
+    #[test]
+    fn sorts_pipe_organ_pattern_that_unbalances_partitions() {
+        let data: Vec<u64> = (0..1024).chain((0..1024).rev()).collect();
+        assert_sorts_like_std(data);
+    }
+
+    #[test]
+    fn sorts_descending_with_reversed_comparator() {
+        let mut data = scrambled(100, 1000);
+        let mut expected = data.clone();
+        expected.sort_unstable_by(|a, b| b.cmp(a));
+        data.go_sort_by(|a, b| b.cmp(a));
+        assert_eq!(data, expected);
+    }
+
+    #[test]
+    fn orders_equal_elements_exactly_as_go_slices_sort_func() {
+        // Expected order produced by Go 1.27 slices.SortFunc on the same input.
+        let mut pairs: Vec<(u64, usize)> = scrambled(40, 4).into_iter().zip(0..).collect();
+        pairs.go_sort_by(|a, b| a.0.cmp(&b.0));
+        let indices: Vec<usize> = pairs.iter().map(|&(_, index)| index).collect();
+        assert_eq!(
+            indices,
+            vec![
+                16, 39, 33, 3, 4, 25, 20, 19, 37, 34, 10, 31, 12, 29, 28, 5, 24, 17, 0, 23, 13, 1,
+                22, 7, 36, 35, 9, 2, 32, 15, 30, 11, 14, 27, 26, 18, 6, 8, 38, 21
+            ]
+        );
+    }
+
+    #[test]
+    fn bit_length_matches_go_bits_len() {
+        assert_eq!(Pdqsort::<u8, fn(&u8, &u8) -> Ordering>::bit_length(0), 0);
+        assert_eq!(Pdqsort::<u8, fn(&u8, &u8) -> Ordering>::bit_length(1), 1);
+        assert_eq!(Pdqsort::<u8, fn(&u8, &u8) -> Ordering>::bit_length(8), 4);
+        assert_eq!(Pdqsort::<u8, fn(&u8, &u8) -> Ordering>::bit_length(255), 8);
+    }
+}

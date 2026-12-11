@@ -10,3 +10,20 @@ include!(concat!(env!("OUT_DIR"), "/vendor.rs"));
 /// FAST_VENDOR_PATTERN, compiled on first use.
 pub(crate) static FAST_VENDOR_MATCHER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(FAST_VENDOR_PATTERN).expect("valid Linguist pattern"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vendor_directories_match_anywhere() {
+        assert!(FAST_VENDOR_MATCHER.is_match(b"a/b/vendor/x.go"));
+        assert!(FAST_VENDOR_MATCHER.is_match(b"node_modules/x.js"));
+    }
+
+    #[test]
+    fn source_paths_do_not_match() {
+        assert!(!FAST_VENDOR_MATCHER.is_match(b"src/vendorize.rs"));
+        assert!(!FAST_VENDOR_MATCHER.is_match(b"src/main.rs"));
+    }
+}

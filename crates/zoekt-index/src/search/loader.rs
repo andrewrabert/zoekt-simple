@@ -100,3 +100,82 @@ impl ShardSet {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::set::tests::{repository, shard_file};
+    use zoekt_query::Q;
+
+    fn repo_names(set: &ShardSet) -> Vec<String> {
+        let q: Q = "repo:".parse().unwrap();
+        let list = set
+            .list(
+                &SearchContext::background(),
+                &q,
+                &crate::ListOptions::default(),
+            )
+            .unwrap();
+        let crate::ListedRepos::Entries(entries) = list.repos else {
+            panic!("expected repository entries");
+        };
+        entries.into_iter().map(|e| e.repository.name.0).collect()
+    }
+
+    #[test]
+    fn opening_a_missing_file_fails_to_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = ShardPath::from(dir.path().join("missing_v16.00000.zoekt"));
+        assert!(matches!(
+            Shard::open(&path),
+            Err(ShardLoadError::Open(LoadError::Io(_)))
+        ));
+    }
+
+    #[test]
+    fn opening_a_corrupt_file_names_the_shard() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = ShardPath::from(dir.path().join("bad_v16.00000.zoekt"));
+        std::fs::write(path.as_path(), b"not a shard at all").unwrap();
+        let err = Shard::open(&path).unwrap_err();
+        assert!(matches!(err, ShardLoadError::Searcher { .. }));
+        assert_eq!(err.to_string(), format!("load shard {path}"));
+    }
+
+    #[test]
+    fn loading_nothing_marks_the_set_ready() {
+        let set = ShardSet::new();
+        set.load(Vec::new());
+        let q: Q = "foo".parse().unwrap();
+        let result = set
+            .search(
+                &SearchContext::background(),
+                &q,
+                &crate::SearchOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(result.stats.crashes, 0);
+    }
+
+    #[test]
+    fn broken_shards_are_skipped_and_the_rest_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = shard_file(dir.path(), repository("alpha", 1), &[("a", "foo\n")]);
+        let bad = ShardPath::from(dir.path().join("bad_v16.00000.zoekt"));
+        std::fs::write(bad.as_path(), b"garbage").unwrap();
+        let set = ShardSet::new();
+        set.load(vec![bad, good]);
+        assert_eq!(repo_names(&set), ["alpha"]);
+    }
+
+    #[test]
+    fn unloading_drops_shards() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = shard_file(dir.path(), repository("alpha", 1), &[("a", "foo\n")]);
+        let set = ShardSet::new();
+        set.load(vec![path.clone()]);
+        assert_eq!(repo_names(&set), ["alpha"]);
+        set.unload(vec![path]);
+        assert!(repo_names(&set).is_empty());
+    }
+}

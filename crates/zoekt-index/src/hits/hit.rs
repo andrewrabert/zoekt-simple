@@ -29,3 +29,27 @@ impl From<Hit> for u32 {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn u32_max_is_the_end_sentinel() {
+        assert_eq!(Hit::from(u32::MAX), Hit::End);
+        assert_eq!(u32::from(Hit::End), u32::MAX);
+    }
+
+    #[test]
+    fn other_offsets_round_trip() {
+        assert_eq!(Hit::from(0), Hit::At(RuneOffset(0)));
+        assert_eq!(Hit::from(u32::MAX - 1), Hit::At(RuneOffset(u32::MAX - 1)));
+        assert_eq!(u32::from(Hit::At(RuneOffset(42))), 42);
+    }
+
+    #[test]
+    fn end_orders_after_every_offset() {
+        assert!(Hit::At(RuneOffset(u32::MAX - 1)) < Hit::End);
+        assert!(Hit::At(RuneOffset(1)) < Hit::At(RuneOffset(2)));
+    }
+}

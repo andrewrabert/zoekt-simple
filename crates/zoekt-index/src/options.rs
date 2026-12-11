@@ -181,3 +181,90 @@ impl From<i64> for ListOptions {
         ListOptions { field }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_cap_shard_and_total_match_counts() {
+        let mut opts = SearchOptions::default();
+        opts.set_defaults();
+        assert_eq!(opts.shard_max_match_count, MatchLimit(100_000));
+        assert_eq!(opts.total_max_match_count, MatchLimit(1_000_000));
+    }
+
+    #[test]
+    fn defaults_derive_total_from_a_set_shard_count() {
+        let mut opts = SearchOptions {
+            shard_max_match_count: MatchLimit(7),
+            ..SearchOptions::default()
+        };
+        opts.set_defaults();
+        assert_eq!(opts.shard_max_match_count, MatchLimit(7));
+        assert_eq!(opts.total_max_match_count, MatchLimit(70));
+    }
+
+    #[test]
+    fn defaults_keep_set_counts() {
+        let mut opts = SearchOptions {
+            shard_max_match_count: MatchLimit(-1),
+            total_max_match_count: MatchLimit(3),
+            ..SearchOptions::default()
+        };
+        opts.set_defaults();
+        assert_eq!(opts.shard_max_match_count, MatchLimit(-1));
+        assert_eq!(opts.total_max_match_count, MatchLimit(3));
+    }
+
+    #[test]
+    fn only_one_is_batch_scheduling() {
+        assert_eq!(SchedulingClass::from(1), SchedulingClass::Batch);
+        assert_eq!(SchedulingClass::from(0), SchedulingClass::Interactive);
+        assert_eq!(SchedulingClass::from(2), SchedulingClass::Interactive);
+        assert_eq!(SchedulingClass::from(-1), SchedulingClass::Interactive);
+        assert_eq!(i8::from(SchedulingClass::Batch), 1);
+        assert_eq!(i8::from(SchedulingClass::Interactive), 0);
+    }
+
+    #[test]
+    fn only_positive_lengths_override_bm25_average() {
+        assert_eq!(Bm25FileLength::from(12.5), Bm25FileLength::Average(12.5));
+        assert_eq!(Bm25FileLength::from(0.0), Bm25FileLength::ShardAverage);
+        assert_eq!(Bm25FileLength::from(-3.0), Bm25FileLength::ShardAverage);
+        assert_eq!(Bm25FileLength::from(f64::NAN), Bm25FileLength::ShardAverage);
+        assert_eq!(f64::from(Bm25FileLength::ShardAverage), 0.0);
+        assert_eq!(f64::from(Bm25FileLength::Average(12.5)), 12.5);
+    }
+
+    #[test]
+    fn list_field_selects_repos_or_repos_map() {
+        assert_eq!(ListOptions::default().field(), Ok(RepoListField::Repos));
+        assert_eq!(ListOptions::from(0).field(), Ok(RepoListField::Repos));
+        assert_eq!(ListOptions::from(2).field(), Ok(RepoListField::ReposMap));
+    }
+
+    #[test]
+    fn list_field_rejects_minimal_and_unknown_fields() {
+        assert_eq!(
+            ListOptions::from(1).field(),
+            Err(ListFieldError::MinimalNoLongerSupported)
+        );
+        assert_eq!(
+            ListOptions::from(3).field(),
+            Err(ListFieldError::Unknown(3))
+        );
+        assert_eq!(
+            ListOptions::from(-1).field(),
+            Err(ListFieldError::Unknown(-1))
+        );
+        assert_eq!(
+            ListFieldError::Unknown(3).to_string(),
+            "unknown repository list field 3"
+        );
+        assert_eq!(
+            ListFieldError::MinimalNoLongerSupported.to_string(),
+            "minimal repository list field (1) is no longer supported"
+        );
+    }
+}

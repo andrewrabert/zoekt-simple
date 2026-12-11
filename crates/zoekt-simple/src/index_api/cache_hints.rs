@@ -169,4 +169,162 @@ mod tests {
         assert_eq!(Call::from(&br#"{"method":"tools/call"}"#[..]), Call::Other);
         assert_eq!(Call::from(&b"not json"[..]), Call::Other);
     }
+
+    #[test]
+    fn keeps_the_next_cursor_after_the_hints() {
+        let message =
+            br#"{"jsonrpc":"2.0","id":"req-7","result":{"tools":[],"nextCursor":"page2"}}"#;
+        assert_eq!(
+            String::from_utf8(rewrite_message(message).unwrap()).unwrap(),
+            r#"{"jsonrpc":"2.0","id":"req-7","result":{"ttlMs":0,"cacheScope":"public","nextCursor":"page2","tools":[]}}"#
+        );
+    }
+
+    #[test]
+    fn keeps_tool_definitions_byte_for_byte() {
+        let message = br#"{"jsonrpc":"2.0","id":3,"result":{"tools":[ {"name" : "get_file"} ]}}"#;
+        assert_eq!(
+            String::from_utf8(rewrite_message(message).unwrap()).unwrap(),
+            r#"{"jsonrpc":"2.0","id":3,"result":{"ttlMs":0,"cacheScope":"public","tools":[ {"name" : "get_file"} ]}}"#
+        );
+    }
+
+    #[test]
+    fn error_replies_and_non_json_are_not_rewritten() {
+        assert_eq!(
+            rewrite_message(br#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no"}}"#),
+            None
+        );
+        assert_eq!(rewrite_message(b"ping"), None);
+    }
+
+    #[test]
+    fn rewrites_a_final_data_line_without_a_newline() {
+        let body =
+            b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}";
+        assert_eq!(
+            String::from_utf8(rewrite_events(body)).unwrap(),
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"ttlMs\":0,\"cacheScope\":\"public\",\"tools\":[]}}"
+        );
+    }
+
+    #[test]
+    fn data_lines_without_a_space_are_left_alone() {
+        let body = b"data:{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n";
+        assert_eq!(rewrite_events(body), body.to_vec());
+    }
+
+    #[test]
+    fn requests_without_a_method_are_other_calls() {
+        assert_eq!(Call::from(&br#"{"jsonrpc":"2.0","id":1}"#[..]), Call::Other);
+        assert_eq!(
+            Call::from(&br#"{"method":"tools/list/extra"}"#[..]),
+            Call::Other
+        );
+        assert_eq!(Call::from(&b""[..]), Call::Other);
+    }
+
+    mod middleware {
+        use axum::Router;
+        use axum::http::HeaderValue;
+        use axum::routing::post;
+        use tower::ServiceExt as _;
+
+        use super::super::*;
+
+        const TOOLS_REPLY: &str =
+            r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"search"}]}}"#;
+
+        fn router(content_type: &'static str, reply: &'static str) -> Router {
+            Router::new()
+                .route(
+                    "/mcp",
+                    post(move |body: Bytes| async move {
+                        // The handler still sees the request body.
+                        assert!(!body.is_empty());
+                        (
+                            [(CONTENT_TYPE, HeaderValue::from_static(content_type))],
+                            reply,
+                        )
+                    }),
+                )
+                .layer(axum::middleware::from_fn(go_cache_hints))
+        }
+
+        async fn call(router: Router, request_body: &'static str) -> Response {
+            router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .body(Body::from(request_body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        }
+
+        async fn text(response: Response) -> String {
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            String::from_utf8(body.to_vec()).unwrap()
+        }
+
+        #[tokio::test]
+        async fn tools_list_json_replies_get_hints() {
+            let response = call(
+                router("application/json", TOOLS_REPLY),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let length = response.headers().get(CONTENT_LENGTH).cloned();
+            let body = text(response).await;
+            assert_eq!(
+                body,
+                r#"{"jsonrpc":"2.0","id":1,"result":{"ttlMs":0,"cacheScope":"public","tools":[{"name":"search"}]}}"#
+            );
+            // The stale length of the original reply is not kept.
+            if let Some(length) = length {
+                assert_eq!(length.to_str().unwrap(), body.len().to_string());
+            }
+        }
+
+        #[tokio::test]
+        async fn tools_list_event_streams_get_hints() {
+            let response = call(
+                router(
+                    "text/event-stream",
+                    "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n",
+                ),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            )
+            .await;
+            assert_eq!(
+                text(response).await,
+                "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ttlMs\":0,\"cacheScope\":\"public\",\"tools\":[]}}\n\n"
+            );
+        }
+
+        #[tokio::test]
+        async fn other_calls_pass_through_unchanged() {
+            let response = call(
+                router("application/json", TOOLS_REPLY),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call"}"#,
+            )
+            .await;
+            assert_eq!(text(response).await, TOOLS_REPLY);
+        }
+
+        #[tokio::test]
+        async fn unrecognized_tools_list_replies_are_kept() {
+            let response = call(
+                router("application/json", "not json"),
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            )
+            .await;
+            assert_eq!(text(response).await, "not json");
+        }
+    }
 }

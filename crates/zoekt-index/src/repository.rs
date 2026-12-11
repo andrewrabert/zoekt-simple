@@ -236,3 +236,169 @@ impl From<&GoUrl> for RepoName {
         RepoName(GoUrl::join_segments(&[url.host(), url.path()]))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shard::branches::BranchMask;
+
+    fn repo(id: u32, name: &str) -> Repository {
+        Repository {
+            id: zoekt_query::RepoId::from(id),
+            name: RepoName(name.to_owned()),
+            ..Repository::default()
+        }
+    }
+
+    #[test]
+    fn parses_decimal_repository_id() {
+        assert_eq!(
+            Repository::parse_id("42"),
+            Ok(zoekt_query::RepoId::from(42))
+        );
+        assert_eq!(
+            Repository::parse_id("4294967295"),
+            Ok(zoekt_query::RepoId::from(u32::MAX))
+        );
+    }
+
+    #[test]
+    fn rejects_ids_go_parse_uint_rejects() {
+        for value in ["+1", "-1", "", "4294967296", "1.0", " 1", "0x10"] {
+            assert!(
+                Repository::parse_id(value).is_err(),
+                "{value:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn repository_id_error_names_the_value() {
+        let err = Repository::parse_id("+7").unwrap_err();
+        assert_eq!(err.to_string(), "invalid repository ID \"+7\"");
+        assert_eq!(
+            std::error::Error::source(&err).map(ToString::to_string),
+            Some("invalid digit found in string".to_owned())
+        );
+    }
+
+    #[test]
+    fn merge_refuses_to_change_identity() {
+        let mut base = repo(1, "r");
+        assert_eq!(base.merge_mutable(&repo(2, "r")), Err(MergeError::Id));
+        assert_eq!(base.merge_mutable(&repo(1, "other")), Err(MergeError::Name));
+        let mut branched = repo(1, "r");
+        branched.branches = GoVec(vec![RepositoryBranch {
+            name: BranchName("main".to_owned()),
+            version: CommitId("abc".to_owned()),
+        }]);
+        assert_eq!(base.merge_mutable(&branched), Err(MergeError::Branches));
+    }
+
+    #[test]
+    fn merge_of_identical_repository_is_unchanged() {
+        let mut base = repo(1, "r");
+        base.url = RepoUrl("https://example.com/r".to_owned());
+        base.raw_config.insert("public".to_owned(), "1".to_owned());
+        let same = base.clone();
+        assert_eq!(base.merge_mutable(&same), Ok(Merged::Unchanged));
+    }
+
+    #[test]
+    fn merge_copies_urls_and_templates() {
+        let mut base = repo(1, "r");
+        let mut other = repo(1, "r");
+        other.url = RepoUrl("https://example.com/r".to_owned());
+        other.commit_url_template = CommitUrlTemplate("c".to_owned());
+        other.file_url_template = FileUrlTemplate("f".to_owned());
+        other.line_fragment_template = LineFragmentTemplate("l".to_owned());
+
+        assert_eq!(base.merge_mutable(&other), Ok(Merged::Updated));
+        assert_eq!(base.url, other.url);
+        assert_eq!(base.commit_url_template, other.commit_url_template);
+        assert_eq!(base.file_url_template, other.file_url_template);
+        assert_eq!(base.line_fragment_template, other.line_fragment_template);
+    }
+
+    #[test]
+    fn merge_updates_raw_config_except_name_and_id() {
+        let mut base = repo(1, "r");
+        base.raw_config.insert("public".to_owned(), "0".to_owned());
+        let mut other = repo(1, "r");
+        other.raw_config.insert("public".to_owned(), "1".to_owned());
+        other
+            .raw_config
+            .insert("name".to_owned(), "renamed".to_owned());
+        other.raw_config.insert("id".to_owned(), "99".to_owned());
+
+        assert_eq!(base.merge_mutable(&other), Ok(Merged::Updated));
+        assert_eq!(
+            base.raw_config.into_iter().collect::<Vec<_>>(),
+            vec![("public".to_owned(), "1".to_owned())]
+        );
+    }
+
+    #[test]
+    fn merge_only_ignored_raw_config_keys_is_unchanged() {
+        let mut base = repo(1, "r");
+        let mut other = repo(1, "r");
+        other.raw_config.insert("name".to_owned(), "x".to_owned());
+        assert_eq!(base.merge_mutable(&other), Ok(Merged::Unchanged));
+        assert!(base.raw_config.is_empty());
+    }
+
+    #[test]
+    fn merge_into_empty_raw_config_counts_as_update_even_for_empty_value() {
+        let mut base = repo(1, "r");
+        let mut other = repo(1, "r");
+        other
+            .raw_config
+            .insert("archived".to_owned(), String::new());
+        assert_eq!(base.merge_mutable(&other), Ok(Merged::Updated));
+    }
+
+    #[test]
+    fn counts_skipped_files_per_reason_and_default_branch() {
+        let mut skipped = SkippedFiles::default();
+        skipped.count(SkipReason::TooLarge, BranchMask(0b1));
+        skipped.count(SkipReason::TooLarge, BranchMask(0b10));
+        skipped.count(SkipReason::Binary, BranchMask(0b11));
+        skipped.count(SkipReason::TooSmall, BranchMask(0));
+        skipped.count(SkipReason::TooManyTrigrams, BranchMask(0b1));
+        assert_eq!(
+            skipped,
+            SkippedFiles {
+                too_large: SkippedFileCount {
+                    total: 2,
+                    default_branch: 1
+                },
+                too_small: SkippedFileCount {
+                    total: 1,
+                    default_branch: 0
+                },
+                binary: SkippedFileCount {
+                    total: 1,
+                    default_branch: 1
+                },
+                too_many_trigrams: SkippedFileCount {
+                    total: 1,
+                    default_branch: 1
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn repo_name_from_url_joins_host_and_path() {
+        let name = |url: &str| RepoName::from(&url.parse::<GoUrl>().unwrap()).0;
+        assert_eq!(name("https://github.com/foo/bar"), "github.com/foo/bar");
+        assert_eq!(name("https://github.com/foo/bar/"), "github.com/foo/bar");
+        assert_eq!(name("https://host:8080/a/../b"), "host:8080/b");
+        assert_eq!(name("file:///srv/repo"), "/srv/repo");
+    }
+
+    #[test]
+    fn priority_defaults_to_zero() {
+        assert_eq!(Repository::default().priority(), 0.0);
+    }
+}

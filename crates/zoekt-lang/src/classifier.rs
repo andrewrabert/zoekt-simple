@@ -88,3 +88,75 @@ impl NaiveBayes {
             .unwrap_or_else(|| gostd::go_log(1.0 / self.tokens_total))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linguist::frequencies::CLASSIFIER;
+
+    const PYTHON: &[u8] = b"import os\n\ndef main(self):\n    print(self.name)\n    return None\n";
+
+    #[test]
+    fn ranks_the_matching_language_first() {
+        assert_eq!(
+            CLASSIFIER.classify(PYTHON, &["Ruby", "Python"]),
+            vec!["Python", "Ruby"]
+        );
+    }
+
+    #[test]
+    fn candidates_resolve_through_aliases_once() {
+        assert_eq!(
+            CLASSIFIER.classify(PYTHON, &["py", "Python", "python"]),
+            vec!["Python"]
+        );
+    }
+
+    #[test]
+    fn untrained_candidates_are_dropped() {
+        assert_eq!(
+            CLASSIFIER.classify(PYTHON, &["Python", "NoSuchLanguage"]),
+            vec!["Python"]
+        );
+    }
+
+    #[test]
+    fn no_candidates_ranks_every_trained_language() {
+        let ranked = CLASSIFIER.classify(PYTHON, &[]);
+        assert_eq!(ranked.len(), CLASSIFIER.languages.len());
+        assert_eq!(ranked.first(), Some(&"Python"));
+    }
+
+    #[test]
+    fn empty_content_ranks_by_prior_probability() {
+        let ranked = CLASSIFIER.classify(b"", &["C", "C++"]);
+        let prior = |language: &str| {
+            CLASSIFIER
+                .languages
+                .get(language)
+                .copied()
+                .unwrap_or_default()
+        };
+        assert_eq!(ranked.len(), 2);
+        assert!(prior(ranked[0]) >= prior(ranked[1]), "{ranked:?}");
+    }
+
+    #[test]
+    fn unseen_tokens_score_log_of_inverse_token_total() {
+        let expected = gostd::go_log(1.0 / CLASSIFIER.tokens_total);
+        assert_eq!(
+            CLASSIFIER.token_log_probability(b"zzz_never_seen_token_zzz", "Python"),
+            expected
+        );
+        assert_eq!(
+            CLASSIFIER.token_log_probability(b"def", "NoSuchLanguage"),
+            expected
+        );
+    }
+
+    #[test]
+    fn trained_tokens_score_above_unseen_tokens() {
+        let unseen = gostd::go_log(1.0 / CLASSIFIER.tokens_total);
+        assert!(CLASSIFIER.token_log_probability(b"def", "Python") > unseen);
+    }
+}

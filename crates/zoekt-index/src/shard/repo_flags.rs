@@ -44,3 +44,59 @@ impl From<&BTreeMap<String, String>> for RepoFlags {
         RepoFlags(encoded)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zoekt_query::RawConfig;
+
+    fn flags(entries: &[(&str, &str)]) -> RepoFlags {
+        let raw_config: BTreeMap<String, String> = entries
+            .iter()
+            .map(|&(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
+        RepoFlags::from(&raw_config)
+    }
+
+    #[test]
+    fn encodes_two_bits_per_flag() {
+        assert_eq!(flags(&[]), RepoFlags(0b10_10_10));
+        assert_eq!(
+            flags(&[("public", "1"), ("fork", "1"), ("archived", "1")]),
+            RepoFlags(0b01_01_01)
+        );
+        assert_eq!(
+            flags(&[("public", "1"), ("fork", "0"), ("archived", "true")]),
+            RepoFlags(0b10_10_01)
+        );
+    }
+
+    #[test]
+    fn public_fork_matches_its_filters() {
+        let repo = flags(&[("public", "1"), ("fork", "1")]);
+        assert_eq!(repo.satisfies(RawConfig::OnlyPublic), FlagMatch::Satisfied);
+        assert_eq!(
+            repo.satisfies(RawConfig::OnlyPrivate),
+            FlagMatch::Unsatisfied
+        );
+        assert_eq!(repo.satisfies(RawConfig::OnlyForks), FlagMatch::Satisfied);
+        assert_eq!(repo.satisfies(RawConfig::NoForks), FlagMatch::Unsatisfied);
+        assert_eq!(
+            repo.satisfies(RawConfig::OnlyArchived),
+            FlagMatch::Unsatisfied
+        );
+        assert_eq!(repo.satisfies(RawConfig::NoArchived), FlagMatch::Satisfied);
+    }
+
+    #[test]
+    fn missing_flags_count_as_no() {
+        let repo = flags(&[]);
+        assert_eq!(repo.satisfies(RawConfig::OnlyPrivate), FlagMatch::Satisfied);
+        assert_eq!(repo.satisfies(RawConfig::NoForks), FlagMatch::Satisfied);
+        assert_eq!(
+            repo.satisfies(RawConfig::OnlyPublic),
+            FlagMatch::Unsatisfied
+        );
+    }
+}

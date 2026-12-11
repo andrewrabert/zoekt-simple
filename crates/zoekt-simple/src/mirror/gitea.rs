@@ -549,3 +549,353 @@ impl From<GiteaRepo> for GiteaRepoView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{FakeHost, Reply};
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: GiteaArgs,
+    }
+
+    fn args(argv: &[&str]) -> GiteaArgs {
+        <Cli as clap::Parser>::try_parse_from(
+            ["gitea", "--dest", "/data"]
+                .into_iter()
+                .chain(argv.iter().copied()),
+        )
+        .expect("parses")
+        .args
+    }
+
+    fn repo_json(name: &str, archived: bool) -> String {
+        format!(
+            r#"{{"name":"{name}","full_name":"acme/{name}","html_url":"https://gitea.example.com/acme/{name}","clone_url":"https://gitea.example.com/acme/{name}.git","archived":{archived}}}"#
+        )
+    }
+
+    fn expected(pairs: &[(&'static str, &str)]) -> GitSettings {
+        let mut settings = GitSettings::default();
+        for (key, value) in pairs {
+            settings.set(key, (*value).to_owned());
+        }
+        settings
+    }
+
+    #[test]
+    fn parses_a_search_result_repository() {
+        let response: GiteaSearchResponse = serde_json::from_str(
+            r#"{"ok":true,"data":[{"name":"w","full_name":"acme/w","html_url":"https://gitea.example.com/acme/w","clone_url":"https://gitea.example.com/acme/w.git","fork":true,"archived":true,"private":true,"internal":true,"stars_count":3,"watchers_count":4,"forks_count":5}]}"#,
+        )
+        .expect("parses");
+        let views: Vec<GiteaRepoView> =
+            response.data.into_iter().map(GiteaRepoView::from).collect();
+        assert_eq!(
+            views,
+            [GiteaRepoView {
+                name: "w".to_owned(),
+                full_name: "acme/w".to_owned(),
+                html_url: "https://gitea.example.com/acme/w".to_owned(),
+                clone_url: "https://gitea.example.com/acme/w.git".to_owned(),
+                fork: ForkState::Fork,
+                archive: ArchiveState::Archived,
+                privacy: Privacy::Private,
+                internal: InternalRepo::Internal,
+                stars_count: 3,
+                watchers_count: 4,
+                forks_count: 5,
+            }]
+        );
+    }
+
+    #[test]
+    fn search_response_without_data_is_empty() {
+        let response: GiteaSearchResponse = serde_json::from_str("{}").expect("parses");
+        assert!(response.data.is_empty());
+    }
+
+    #[test]
+    fn settings_repeat_watchers_as_subscribers() {
+        let mut repo = GiteaRepoView::from(
+            serde_json::from_str::<GiteaRepo>(&repo_json("w", false)).expect("parses"),
+        );
+        repo.watchers_count = 7;
+        repo.stars_count = 2;
+        repo.forks_count = 1;
+        assert_eq!(
+            repo.settings().expect("settings"),
+            expected(&[
+                ("zoekt.archived", "0"),
+                ("zoekt.fork", "0"),
+                ("zoekt.gitea-forks", "1"),
+                ("zoekt.gitea-stars", "2"),
+                ("zoekt.gitea-subscribers", "7"),
+                ("zoekt.gitea-watchers", "7"),
+                ("zoekt.name", "gitea.example.com/acme/w"),
+                ("zoekt.public", "0"),
+                ("zoekt.web-url", "https://gitea.example.com/acme/w"),
+                ("zoekt.web-url-type", "gitea"),
+            ])
+        );
+    }
+
+    #[test]
+    fn settings_mark_private_or_internal_repos_public_like_go() {
+        let public = |privacy: Privacy, internal: InternalRepo| {
+            let mut repo = GiteaRepoView::from(
+                serde_json::from_str::<GiteaRepo>(&repo_json("w", true)).expect("parses"),
+            );
+            repo.privacy = privacy;
+            repo.internal = internal;
+            let mut want = expected(&[
+                ("zoekt.archived", "1"),
+                ("zoekt.fork", "0"),
+                ("zoekt.gitea-forks", "0"),
+                ("zoekt.gitea-stars", "0"),
+                ("zoekt.gitea-subscribers", "0"),
+                ("zoekt.gitea-watchers", "0"),
+                ("zoekt.name", "gitea.example.com/acme/w"),
+                ("zoekt.web-url", "https://gitea.example.com/acme/w"),
+                ("zoekt.web-url-type", "gitea"),
+            ]);
+            let settings = repo.settings().expect("settings");
+            for flag in ["0", "1"] {
+                want.set("zoekt.public", flag.to_owned());
+                if settings == want {
+                    return flag;
+                }
+            }
+            panic!("unexpected settings {settings:?}");
+        };
+        assert_eq!(public(Privacy::Public, InternalRepo::External), "0");
+        assert_eq!(public(Privacy::Private, InternalRepo::External), "1");
+        assert_eq!(public(Privacy::Public, InternalRepo::Internal), "1");
+        assert_eq!(public(Privacy::Private, InternalRepo::Internal), "1");
+    }
+
+    #[test]
+    fn settings_reject_an_unparseable_web_url() {
+        let mut repo = GiteaRepoView::from(
+            serde_json::from_str::<GiteaRepo>(&repo_json("w", false)).expect("parses"),
+        );
+        repo.html_url = "://bad".to_owned();
+        assert!(repo.settings().is_err());
+    }
+
+    #[test]
+    fn client_base_drops_one_trailing_slash() {
+        assert_eq!(
+            GiteaClient::new("https://gitea.com/", ApiAuth::Anonymous).base,
+            "https://gitea.com"
+        );
+        assert_eq!(
+            GiteaClient::new("https://gitea.com", ApiAuth::Anonymous).base,
+            "https://gitea.com"
+        );
+    }
+
+    #[test]
+    fn url_defaults_to_gitea_com() {
+        assert_eq!(args(&[]).url, "https://gitea.com/");
+    }
+
+    #[tokio::test]
+    async fn run_without_url_or_owner_is_refused() {
+        let result = args(&["--url", ""]).run().await;
+        assert!(
+            matches!(result, Err(GiteaError::MissingOwner)),
+            "{result:?}"
+        );
+    }
+
+    async fn version_check(version: &str) -> Result<(), GiteaError> {
+        let host = FakeHost::start(vec![(
+            "/api/v1/version",
+            Reply::ok(&format!(r#"{{"version":"{version}"}}"#)),
+        )])
+        .await;
+        GiteaClient::new(&host.base, ApiAuth::Anonymous)
+            .check_version()
+            .await
+    }
+
+    #[tokio::test]
+    async fn accepts_server_versions_from_1_11_0() {
+        for version in [
+            "1.11.0",
+            "v1.11.0",
+            "1.11",
+            "1.21.3",
+            "2.0.0",
+            "1.11.0+dev-12-gabc",
+            "1.12.0-rc1",
+        ] {
+            assert!(version_check(version).await.is_ok(), "{version}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_older_prerelease_or_unparseable_versions() {
+        for version in ["1.10.9", "1.11.0-rc1", "0.9", "", "development", "1.x"] {
+            match version_check(version).await {
+                Err(GiteaError::UnsupportedVersion { version: got }) => {
+                    assert_eq!(got, version)
+                }
+                other => panic!("{version}: unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn owner_ids_are_looked_up_with_escaped_names() {
+        let host = FakeHost::start(vec![
+            (
+                "/api/v1/orgs/my%20org%2Fx",
+                Reply::ok(r#"{"id":12,"name":"x"}"#),
+            ),
+            ("/api/v1/users/b@b", Reply::ok(r#"{"id":34}"#)),
+        ])
+        .await;
+        let client = GiteaClient::new(&host.base, ApiAuth::Anonymous);
+        assert_eq!(
+            client.org_id("my org/x").await.expect("org"),
+            GiteaOwnerId(12)
+        );
+        assert_eq!(client.user_id("b@b").await.expect("user"), GiteaOwnerId(34));
+    }
+
+    #[tokio::test]
+    async fn search_pages_until_the_last_and_drops_excluded_archives() {
+        let host = FakeHost::start(vec![
+            (
+                "/api/v1/repos/search?exclusive=true&limit=0&page=1&uid=9",
+                Reply {
+                    status: 200,
+                    headers: vec![(
+                        "link",
+                        r#"<https://gitea.example.com/api/v1/repos/search?page=2&uid=9>; rel="next", <https://gitea.example.com/api/v1/repos/search?page=2>; rel="last""#.to_owned(),
+                    )],
+                    body: format!(r#"{{"data":[{},{}]}}"#, repo_json("a", false), repo_json("b", true)),
+                },
+            ),
+            (
+                "/api/v1/repos/search?exclusive=true&limit=0&page=2&uid=9",
+                Reply::ok(&format!(r#"{{"data":[{}]}}"#, repo_json("c", false))),
+            ),
+        ])
+        .await;
+        let client = GiteaClient::new(&host.base, ApiAuth::Token(Secret::from("tk".to_owned())));
+        let names = |repos: Vec<GiteaRepoView>| -> Vec<String> {
+            repos.into_iter().map(|repo| repo.name).collect()
+        };
+        assert_eq!(
+            names(
+                client
+                    .owner_repos(GiteaOwnerId(9), ArchivedRepos::Exclude)
+                    .await
+                    .expect("repos")
+            ),
+            ["a", "c"]
+        );
+        assert_eq!(
+            names(
+                client
+                    .owner_repos(GiteaOwnerId(9), ArchivedRepos::Include)
+                    .await
+                    .expect("repos")
+            ),
+            ["a", "b", "c"]
+        );
+        assert_eq!(host.header(0, "authorization"), "token tk");
+        assert_eq!(host.header(0, "user-agent"), USER_AGENT);
+    }
+
+    #[tokio::test]
+    async fn search_without_owner_is_not_exclusive_and_stops_at_an_empty_page() {
+        let host = FakeHost::start(vec![
+            (
+                "/api/v1/repos/search?limit=0&page=1",
+                Reply {
+                    status: 200,
+                    headers: vec![(
+                        "link",
+                        "<https://g/api/v1/repos/search?page=2>; rel=next".to_owned(),
+                    )],
+                    body: format!(r#"{{"data":[{}]}}"#, repo_json("a", false)),
+                },
+            ),
+            (
+                "/api/v1/repos/search?limit=0&page=2",
+                Reply::ok(r#"{"data":[]}"#),
+            ),
+        ])
+        .await;
+        let client = GiteaClient::new(&host.base, ApiAuth::Token(Secret::from(String::new())));
+        let repos = client
+            .owner_repos(GiteaOwnerId(0), ArchivedRepos::Include)
+            .await
+            .expect("repos");
+        assert_eq!(repos.len(), 1);
+        assert_eq!(
+            host.targets(),
+            [
+                "/api/v1/repos/search?limit=0&page=1",
+                "/api/v1/repos/search?limit=0&page=2"
+            ]
+        );
+        assert_eq!(host.header(0, "authorization"), "");
+    }
+
+    async fn next_page(link: &str) -> NextPage {
+        let host = FakeHost::start(vec![(
+            "/api/v1/repos/search?limit=0&page=1",
+            Reply {
+                status: 200,
+                headers: vec![("link", link.to_owned())],
+                body: format!(r#"{{"data":[{}]}}"#, repo_json("a", false)),
+            },
+        )])
+        .await;
+        GiteaClient::new(&host.base, ApiAuth::Anonymous)
+            .search_page(GiteaOwnerId(0), 0)
+            .await
+            .expect("page")
+            .1
+    }
+
+    #[tokio::test]
+    async fn links_without_a_usable_next_page_end_the_search() {
+        for link in [
+            r#"<https://g/x?page=2>; rel="prev""#,
+            r#"<https://g/x?limit=2>; rel="next""#,
+            r#"<https://g/x?page=0>; rel="next""#,
+            r#"<https://g/x?page=two>; rel="next""#,
+            r#"<https://g/x?page=2>; title="next""#,
+            r#"<https://g/x?page=2>"#,
+        ] {
+            assert_eq!(next_page(link).await, NextPage::Last, "{link}");
+        }
+        assert_eq!(
+            next_page(r#"<https://g/x?page=4>; rel="next""#).await,
+            NextPage::Page(4)
+        );
+    }
+
+    #[tokio::test]
+    async fn error_status_is_reported_with_the_url() {
+        let host = FakeHost::start(Vec::new()).await;
+        match GiteaClient::new(&host.base, ApiAuth::Anonymous)
+            .user_id("ghost")
+            .await
+        {
+            Err(GiteaError::Status { url, status }) => {
+                assert_eq!(url, format!("{}/api/v1/users/ghost", host.base));
+                assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

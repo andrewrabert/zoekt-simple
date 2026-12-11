@@ -85,3 +85,86 @@ impl<'s> CompressedPostings<'s> {
         panic!("corrupt posting list: truncated varint")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::corpus::RuneOffset;
+
+    fn at(offset: u32) -> Hit {
+        Hit::At(RuneOffset(offset))
+    }
+
+    #[test]
+    fn decodes_first_posting_absolutely_and_the_rest_as_deltas() {
+        // 5, then +3, then +300 (two-byte varint).
+        let blob = [5, 3, 0xAC, 0x02];
+        let mut postings = CompressedPostings::new(&blob);
+        assert_eq!(postings.first(), at(5));
+        postings.next(at(5));
+        assert_eq!(postings.first(), at(8));
+        postings.next(at(8));
+        assert_eq!(postings.first(), at(308));
+        postings.next(at(308));
+        assert_eq!(postings.first(), Hit::End);
+    }
+
+    #[test]
+    fn next_skips_hits_up_to_and_including_the_limit() {
+        let blob = [2, 2, 2, 2];
+        let mut postings = CompressedPostings::new(&blob);
+        postings.next(at(5));
+        assert_eq!(postings.first(), at(6));
+        postings.next(at(1));
+        assert_eq!(postings.first(), at(6));
+    }
+
+    #[test]
+    fn next_past_the_last_hit_ends() {
+        let blob = [2, 2];
+        let mut postings = CompressedPostings::new(&blob);
+        postings.next(at(100));
+        assert_eq!(postings.first(), Hit::End);
+    }
+
+    #[test]
+    fn next_to_end_skips_everything() {
+        let blob = [2, 2, 2];
+        let mut postings = CompressedPostings::new(&blob);
+        postings.next(Hit::End);
+        assert_eq!(postings.first(), Hit::End);
+    }
+
+    #[test]
+    fn reports_bytes_read_and_lookups_once() {
+        let blob = [1, 0xAC, 0x02, 1];
+        let mut postings = CompressedPostings::new(&blob).with_lookups(2);
+        postings.next(at(1));
+        let mut stats = Stats::default();
+        postings.update_stats(&mut stats);
+        assert_eq!(stats.index_bytes_loaded, 3);
+        assert_eq!(stats.ngram_lookups, 2);
+        postings.update_stats(&mut stats);
+        assert_eq!(stats.index_bytes_loaded, 3);
+        assert_eq!(stats.ngram_lookups, 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "truncated varint")]
+    fn truncated_varint_panics() {
+        CompressedPostings::new(&[0x80]);
+    }
+
+    #[test]
+    #[should_panic(expected = "truncated varint")]
+    fn empty_posting_list_panics() {
+        CompressedPostings::new(&[]);
+    }
+
+    #[test]
+    #[should_panic(expected = "overflows 64 bits")]
+    fn overflowing_varint_panics() {
+        CompressedPostings::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02]);
+    }
+}

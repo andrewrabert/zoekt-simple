@@ -123,3 +123,138 @@ impl fmt::Display for CleanPath {
         f.write_str(&self.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleans_paths_like_go_path_clean() {
+        // Go's path.Clean test table.
+        let cases = [
+            ("", "."),
+            ("abc", "abc"),
+            ("abc/def", "abc/def"),
+            ("a/b/c", "a/b/c"),
+            (".", "."),
+            ("..", ".."),
+            ("../..", "../.."),
+            ("../../abc", "../../abc"),
+            ("/abc", "/abc"),
+            ("/", "/"),
+            ("abc/", "abc"),
+            ("abc/def/", "abc/def"),
+            ("a/b/c/", "a/b/c"),
+            ("./", "."),
+            ("../", ".."),
+            ("../../", "../.."),
+            ("/abc/", "/abc"),
+            ("abc//def//ghi", "abc/def/ghi"),
+            ("//abc", "/abc"),
+            ("///abc", "/abc"),
+            ("//abc//", "/abc"),
+            ("abc//", "abc"),
+            ("abc/./def", "abc/def"),
+            ("/./abc/def", "/abc/def"),
+            ("abc/.", "abc"),
+            ("abc/def/ghi/../jkl", "abc/def/jkl"),
+            ("abc/def/../ghi/../jkl", "abc/jkl"),
+            ("abc/def/..", "abc"),
+            ("abc/def/../..", "."),
+            ("/abc/def/../..", "/"),
+            ("abc/def/../../..", ".."),
+            ("/abc/def/../../..", "/"),
+            ("abc/def/../../../ghi/jkl/../../../mno", "../../mno"),
+            ("/../abc", "/abc"),
+            ("abc/./../def", "def"),
+            ("abc//./../def", "def"),
+            ("abc/../../././../def", "../../def"),
+            (".hidden/..x/x..", ".hidden/..x/x.."),
+        ];
+        for (input, cleaned) in cases {
+            assert_eq!(CleanPath::clean(input), cleaned, "clean({input:?})");
+        }
+    }
+
+    #[test]
+    fn joins_elements_like_go_filepath_join() {
+        let cases: [(&[&str], &str); 10] = [
+            (&[], ""),
+            (&[""], ""),
+            (&["", ""], ""),
+            (&["a"], "a"),
+            (&["a", "b"], "a/b"),
+            (&["a", ""], "a"),
+            (&["", "b"], "b"),
+            (&["/", "a"], "/a"),
+            (&["a/", "/b/"], "a/b"),
+            (&["/data", "../etc", "passwd"], "/etc/passwd"),
+        ];
+        for (parts, joined) in cases {
+            let path: CleanPath = parts.iter().copied().collect();
+            assert_eq!(path.as_str(), joined, "join({parts:?})");
+        }
+    }
+
+    #[test]
+    fn join_appends_absolute_elements_instead_of_replacing() {
+        let base: CleanPath = std::iter::once("/data/repos").collect();
+        assert_eq!(
+            base.join("/github.com/o/r.git").as_str(),
+            "/data/repos/github.com/o/r.git"
+        );
+        assert_eq!(base.join("../escape").as_str(), "/data/escape");
+        assert_eq!(base.join("").as_str(), "/data/repos");
+    }
+
+    #[test]
+    fn join_onto_the_empty_path_is_the_cleaned_element() {
+        let empty: CleanPath = std::iter::empty().collect();
+        assert_eq!(empty.as_str(), "");
+        assert_eq!(empty.join("a//b/").as_str(), "a/b");
+    }
+
+    #[test]
+    fn dir_drops_the_last_element() {
+        let cases = [
+            ("a/b/c", "a/b"),
+            ("a", "."),
+            ("/a", "/"),
+            ("/", "/"),
+            ("", "."),
+            ("../x", ".."),
+        ];
+        for (input, dir) in cases {
+            let path: CleanPath = std::iter::once(input).collect();
+            assert_eq!(path.dir().as_str(), dir, "dir({input:?})");
+        }
+    }
+
+    #[test]
+    fn base_is_the_last_element() {
+        let cases = [
+            ("a/b/c", "c"),
+            ("a", "a"),
+            ("/", "/"),
+            ("", "."),
+            ("..", ".."),
+        ];
+        for (input, base) in cases {
+            let path: CleanPath = std::iter::once(input).collect();
+            assert_eq!(path.base(), base, "base({input:?})");
+        }
+    }
+
+    #[test]
+    fn base_of_unclean_text_ignores_trailing_separators() {
+        assert_eq!(CleanPath("a/b//".to_owned()).base(), "b");
+        assert_eq!(CleanPath("///".to_owned()).base(), "/");
+    }
+
+    #[test]
+    fn displays_and_converts_to_a_filesystem_path() {
+        let path: CleanPath = ["/x", "y"].into_iter().collect();
+        assert_eq!(path.to_string(), "/x/y");
+        assert_eq!(path.as_ref(), Path::new("/x/y"));
+    }
+}

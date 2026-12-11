@@ -58,3 +58,73 @@ impl From<DocId> for NextDoc {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unstarted_cursor_peeks_the_first_document() {
+        assert_eq!(DocCursor::Start.next_doc(), NextDoc::At(DocId(0)));
+        assert_eq!(DocCursor::default(), DocCursor::Start);
+    }
+
+    #[test]
+    fn positioned_cursor_peeks_the_following_document() {
+        assert_eq!(DocCursor::At(DocId(4)).next_doc(), NextDoc::At(DocId(5)));
+    }
+
+    #[test]
+    fn document_before_max_u32_is_the_last() {
+        assert_eq!(DocCursor::At(DocId(u32::MAX - 1)).next_doc(), NextDoc::End);
+        assert_eq!(NextDoc::from(DocId(u32::MAX)), NextDoc::End);
+        assert_eq!(NextDoc::from(DocId(7)), NextDoc::At(DocId(7)));
+    }
+
+    #[test]
+    fn scan_finds_the_first_wanted_document_after_the_current_one() {
+        let even = |doc: DocId| {
+            if doc.0.is_multiple_of(2) {
+                Decision::Found
+            } else {
+                Decision::NotFound
+            }
+        };
+        assert_eq!(DocCursor::Start.scan(5, even), NextDoc::At(DocId(0)));
+        assert_eq!(DocCursor::At(DocId(0)).scan(5, even), NextDoc::At(DocId(2)));
+        assert_eq!(DocCursor::At(DocId(1)).scan(5, even), NextDoc::At(DocId(2)));
+    }
+
+    #[test]
+    fn scan_ends_when_no_later_document_is_wanted() {
+        let even = |doc: DocId| {
+            if doc.0.is_multiple_of(2) {
+                Decision::Found
+            } else {
+                Decision::NotFound
+            }
+        };
+        assert_eq!(DocCursor::At(DocId(4)).scan(5, even), NextDoc::End);
+        assert_eq!(DocCursor::Start.scan(0, even), NextDoc::End);
+        assert_eq!(
+            DocCursor::Start.scan(3, |_| Decision::NotFound),
+            NextDoc::End
+        );
+    }
+
+    #[test]
+    fn current_document_is_zero_before_the_first_prepare() {
+        assert_eq!(DocCursor::Start.current(), DocId(0));
+        assert_eq!(DocCursor::At(DocId(3)).current(), DocId(3));
+    }
+
+    #[test]
+    fn end_sorts_after_every_document() {
+        assert!(NextDoc::At(DocId(u32::MAX - 1)) < NextDoc::End);
+        assert_eq!(
+            NextDoc::At(DocId(2)).min(NextDoc::At(DocId(1))),
+            NextDoc::At(DocId(1))
+        );
+        assert_eq!(NextDoc::At(DocId(2)).max(NextDoc::End), NextDoc::End);
+    }
+}

@@ -457,4 +457,307 @@ mod tests {
         assert_eq!(set.liveness(DocId(64 + 3)), DocLiveness::Live);
         assert_eq!(set.liveness(DocId(1000)), DocLiveness::Live);
     }
+
+    use crate::category::FileCategory;
+    use crate::document::{
+        Document, DocumentContent, DocumentSymbol, Indexability, ShardDocument, SkipReason,
+    };
+    use crate::eval::error::CorruptIndex;
+    use crate::file_match::{FileName, Symbol};
+    use crate::go_vec::GoVec;
+    use crate::metadata::ShardId;
+    use crate::repository::{BranchName, CommitId, RepositoryBranch};
+    use crate::shard::branches::BranchNameLookup;
+    use crate::shard::shard_builder::ShardBuilder;
+    use crate::time::Timestamp;
+
+    /// A shard of "main.go" (main, dev) with a symbol, "docs/README.md"
+    /// (main) with non-ASCII content, and a binary "logo.png" (dev).
+    fn loaded_shard() -> (tempfile::TempDir, Shard) {
+        let repository = Repository {
+            name: RepoName("repo".to_owned()),
+            branches: ["main", "dev"]
+                .into_iter()
+                .map(|name| RepositoryBranch {
+                    name: BranchName(name.to_owned()),
+                    version: CommitId("c0ffee".to_owned()),
+                })
+                .collect::<GoVec<_>>(),
+            ..Repository::default()
+        };
+        let mut builder =
+            ShardBuilder::new(repository, Timestamp::default(), ShardId("id".to_owned()))
+                .expect("valid repository");
+        let document = |name: &str, content: DocumentContent, branches: &[&str]| Document {
+            name: FileName::from(name.as_bytes().to_vec()),
+            sub_repo_path: SubRepoPath::default(),
+            branches: branches
+                .iter()
+                .map(|branch| BranchName((*branch).to_owned()))
+                .collect(),
+            content,
+        };
+
+        let mut main = ShardDocument::classify(
+            document(
+                "main.go",
+                DocumentContent::Bytes(b"package main\n\nfunc main() {}\n".to_vec()),
+                &["main", "dev"],
+            ),
+            Indexability::Indexable,
+        );
+        main.symbols = vec![DocumentSymbol {
+            section: ByteSection {
+                start: ByteOffset(19),
+                end: ByteOffset(23),
+            },
+            symbol: Symbol {
+                sym: "main".to_owned(),
+                kind: "function".to_owned(),
+                parent: String::new(),
+                parent_kind: String::new(),
+            },
+        }];
+        builder.add(main).expect("adds main.go");
+        builder
+            .add(ShardDocument::classify(
+                document(
+                    "docs/README.md",
+                    DocumentContent::Bytes("h\u{e9}llo w\u{f6}rld\n".as_bytes().to_vec()),
+                    &["main"],
+                ),
+                Indexability::Indexable,
+            ))
+            .expect("adds README.md");
+        builder
+            .add(ShardDocument::classify(
+                document(
+                    "logo.png",
+                    DocumentContent::Bytes(b"\x89PNG\0".to_vec()),
+                    &["dev"],
+                ),
+                Indexability::Skipped(SkipReason::Binary),
+            ))
+            .expect("adds logo.png");
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("repo_v16.00000.zoekt");
+        builder
+            .write(std::fs::File::create(&path).expect("creates shard"))
+            .expect("writes shard");
+        let shard = Shard::load(IndexFile::open(&path).expect("maps shard")).expect("loads shard");
+        (dir, shard)
+    }
+
+    #[test]
+    fn reads_back_names_and_content() {
+        let (_dir, shard) = loaded_shard();
+        assert_eq!(shard.num_docs(), 3);
+        assert_eq!(shard.file_name(DocId(0)), b"main.go");
+        assert_eq!(shard.file_name(DocId(1)), b"docs/README.md");
+        assert_eq!(
+            shard.content(DocId(0)),
+            Ok(&b"package main\n\nfunc main() {}\n"[..])
+        );
+        assert_eq!(
+            shard.content(DocId(2)),
+            Ok(&b"NOT-INDEXED: contains binary content"[..])
+        );
+        assert_eq!(shard.content_start(DocId(1)), CorpusOffset(29));
+        assert_eq!(shard.content_len(DocId(1)), 14);
+        assert_eq!(shard.content_slice(CorpusOffset(8), 4), Ok(&b"main"[..]));
+    }
+
+    #[test]
+    fn reads_back_newlines_and_symbol_sections() {
+        let (_dir, shard) = loaded_shard();
+        assert_eq!(
+            shard.newlines(DocId(0)),
+            Ok((
+                vec![ByteOffset(12), ByteOffset(13), ByteOffset(28)],
+                ByteLen(4)
+            ))
+        );
+        assert_eq!(shard.newlines(DocId(2)), Ok((Vec::new(), ByteLen(1))));
+        assert_eq!(
+            shard.doc_sections(DocId(0)),
+            Ok((
+                vec![ByteSection {
+                    start: ByteOffset(19),
+                    end: ByteOffset(23)
+                }],
+                ByteLen(3)
+            ))
+        );
+        assert_eq!(shard.doc_sections(DocId(1)), Ok((Vec::new(), ByteLen(1))));
+        assert_eq!(
+            shard.rune_doc_sections(),
+            [RuneSection {
+                start: RuneOffset(19),
+                end: RuneOffset(23)
+            }]
+        );
+        assert_eq!(shard.file_end_symbol(), [0, 1, 1, 1]);
+    }
+
+    #[test]
+    fn reads_back_symbol_metadata_without_the_name() {
+        let (_dir, shard) = loaded_shard();
+        assert_eq!(
+            shard.symbol(0),
+            SymbolInfo::Symbol(Symbol {
+                sym: String::new(),
+                kind: "function".to_owned(),
+                parent: String::new(),
+                parent_kind: String::new(),
+            })
+        );
+        assert_eq!(shard.symbol(1), SymbolInfo::NoSymbol);
+    }
+
+    #[test]
+    fn reads_back_per_document_attributes() {
+        let (_dir, shard) = loaded_shard();
+        assert_eq!(shard.language(DocId(0)), "Go");
+        assert_eq!(shard.language(DocId(1)), "Markdown");
+        assert_eq!(shard.language(DocId(9)), "");
+        assert_eq!(
+            shard.category(DocId(0)),
+            StoredCategory::Known(FileCategory::Default)
+        );
+        assert_eq!(
+            shard.category(DocId(1)),
+            StoredCategory::Known(FileCategory::Documentation)
+        );
+        assert_eq!(
+            shard.category(DocId(2)),
+            StoredCategory::Known(FileCategory::Binary)
+        );
+        assert_eq!(shard.category(DocId(3)), StoredCategory::Missing);
+        assert_eq!(shard.branch_mask(DocId(0)), BranchMask(0b11));
+        assert_eq!(shard.branch_mask(DocId(1)), BranchMask(0b01));
+        assert_eq!(shard.branch_mask(DocId(2)), BranchMask(0b10));
+        assert_eq!(shard.sub_repo_path(DocId(0)), DocSubRepo::Main);
+        assert_eq!(shard.sub_repo_path(DocId(3)), DocSubRepo::OutOfRange);
+        assert_eq!(shard.doc_liveness(DocId(0)), DocLiveness::Live);
+    }
+
+    #[test]
+    fn reads_back_crc64_checksums() {
+        let (_dir, shard) = loaded_shard();
+        let crc = crc::Crc::<u64>::new(&crc::CRC_64_GO_ISO);
+        assert_eq!(
+            shard.checksum(DocId(0)),
+            Checksum(
+                crc.checksum(b"package main\n\nfunc main() {}\n")
+                    .to_be_bytes()
+            )
+        );
+        assert_eq!(shard.checksum(DocId(3)), Checksum::default());
+    }
+
+    #[test]
+    fn reads_back_repository_and_index_metadata() {
+        let (_dir, shard) = loaded_shard();
+        assert_eq!(shard.metadata().plain_ascii, ContentCharset::Unicode);
+        assert_eq!(shard.metadata().id, ShardId("id".to_owned()));
+        assert_eq!(shard.repos().len(), 1);
+        let repo = &shard.repos()[0];
+        assert_eq!(repo.repository().name, RepoName("repo".to_owned()));
+        assert_eq!(
+            repo.branches().name(BranchMask(0b10)),
+            BranchNameLookup::Known(&BranchName("dev".to_owned()))
+        );
+        assert_eq!(shard.doc_repo_index(DocId(2)), RepoIndex(0));
+        assert_eq!(shard.doc_repo_name(DocId(1)), RepoName("repo".to_owned()));
+        assert_eq!(
+            shard.doc_repo_name(DocId(7)),
+            RepoName("unknown".to_owned())
+        );
+    }
+
+    #[test]
+    fn records_where_each_document_ends_in_runes() {
+        let (_dir, shard) = loaded_shard();
+        assert_eq!(
+            shard.end_runes(MatchSite::Content),
+            [RuneOffset(29), RuneOffset(41), RuneOffset(77)]
+        );
+        assert_eq!(
+            shard.end_runes(MatchSite::FileName),
+            [RuneOffset(7), RuneOffset(21), RuneOffset(29)]
+        );
+    }
+
+    #[test]
+    fn finds_posting_lists_of_present_ngrams_only() {
+        let (_dir, shard) = loaded_shard();
+        assert!(matches!(
+            shard.posting_section(MatchSite::Content, Ngram::from(['p', 'a', 'c'])),
+            PostingLookup::Found(_)
+        ));
+        assert_eq!(
+            shard.posting_section(MatchSite::Content, Ngram::from(['z', 'z', 'z'])),
+            PostingLookup::Absent
+        );
+        assert!(matches!(
+            shard.posting_section(MatchSite::FileName, Ngram::from(['R', 'E', 'A'])),
+            PostingLookup::Found(_)
+        ));
+        assert_eq!(
+            shard.posting_section(MatchSite::FileName, Ngram::from(['p', 'a', 'c'])),
+            PostingLookup::Absent
+        );
+    }
+
+    #[test]
+    fn maps_rune_offsets_to_byte_offsets_in_unicode_shards() {
+        let (_dir, shard) = loaded_shard();
+        // "h\u{e9}llo w\u{f6}rld": the o-umlaut is rune 7 at byte 8.
+        assert_eq!(
+            shard
+                .byte_offset(MatchSite::Content, DocId(1), RuneOffset(7))
+                .ok(),
+            Some(ByteOffset(8))
+        );
+        assert_eq!(
+            shard
+                .byte_offset(MatchSite::Content, DocId(1), RuneOffset(8))
+                .ok(),
+            Some(ByteOffset(10))
+        );
+        assert_eq!(
+            shard
+                .byte_offset(MatchSite::Content, DocId(0), RuneOffset(5))
+                .ok(),
+            Some(ByteOffset(5))
+        );
+        assert_eq!(
+            shard
+                .byte_offset(MatchSite::FileName, DocId(1), RuneOffset(5))
+                .ok(),
+            Some(ByteOffset(5))
+        );
+    }
+
+    #[test]
+    fn rune_offsets_past_the_corpus_are_corrupt() {
+        let (_dir, shard) = loaded_shard();
+        assert!(matches!(
+            shard.byte_offset(MatchSite::Content, DocId(1), RuneOffset(100)),
+            Err(CorruptIndex::BytePastData {
+                byte: 100,
+                size: 79,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn displays_its_file_name() {
+        let (dir, shard) = loaded_shard();
+        let path = dir.path().join("repo_v16.00000.zoekt");
+        assert_eq!(shard.name(), path);
+        assert_eq!(shard.to_string(), format!("shard({})", path.display()));
+    }
 }

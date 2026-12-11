@@ -111,3 +111,56 @@ impl Selection {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SchedulingClass;
+    use crate::search::collect::Aggregate;
+    use crate::search::sched::{Admission, Scheduler};
+    use crate::search::set::tests::{alpha_and_beta, loaded};
+    use std::num::NonZeroUsize;
+
+    fn run(query: &str) -> Result<Aggregate, SearchError> {
+        let dir = tempfile::tempdir().unwrap();
+        let set = alpha_and_beta(dir.path());
+        let scheduler = Scheduler::new(NonZeroUsize::MIN);
+        let ctx = SearchContext::background();
+        let mut process = scheduler
+            .acquire(&ctx, SchedulingClass::Interactive, Admission::Wait)
+            .unwrap();
+        let opts = SearchOptions::default();
+        let mut collector = Collector::new(&opts);
+        loaded(&set).select(query.parse().unwrap()).search(
+            &ctx,
+            &mut process,
+            &opts,
+            &mut collector,
+        )?;
+        Ok(collector.finish())
+    }
+
+    #[test]
+    fn collects_results_of_every_selected_shard() {
+        let Aggregate::Collected(result) = run("foo").unwrap() else {
+            panic!("expected collected results");
+        };
+        assert_eq!(result.files.len(), 2);
+        assert_eq!(result.stats.shards_scanned, 2);
+    }
+
+    #[test]
+    fn empty_selection_collects_nothing() {
+        assert!(matches!(run("repo:gamma foo").unwrap(), Aggregate::Empty));
+    }
+
+    #[test]
+    fn shard_error_is_returned_after_all_results() {
+        assert!(matches!(
+            run("type:repo foo"),
+            Err(SearchError::MatchTree(
+                crate::MatchTreeError::UnresolvedTypeRepo
+            ))
+        ));
+    }
+}

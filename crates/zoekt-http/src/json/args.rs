@@ -192,3 +192,215 @@ impl From<ListOptionsJson> for ListOptions {
         ListOptions::from(json.field)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn search_args(json: &str) -> SearchArgs {
+        SearchArgs::from(serde_json::from_str::<SearchArgsJson>(json).unwrap())
+    }
+
+    fn full_options() -> SearchOptionsJson {
+        SearchOptionsJson {
+            estimate_doc_count: true,
+            whole: true,
+            shard_max_match_count: 1,
+            total_max_match_count: 2,
+            shard_repo_max_match_count: 3,
+            max_wall_time: 4,
+            flush_wall_time: 5,
+            scheduling_class: 1,
+            max_doc_display_count: 6,
+            max_match_display_count: 7,
+            num_context_lines: 8,
+            chunk_matches: true,
+            use_bm25_scoring: true,
+            bm25_average_file_length: 9.5,
+            debug_score: true,
+        }
+    }
+
+    #[test]
+    fn empty_body_object_decodes_to_defaults() {
+        let args = search_args("{}");
+        assert_eq!(args.q, "");
+        assert!(matches!(args.repo_ids, RepoScope::AllRepos));
+        assert_eq!(
+            format!("{:?}", args.opts),
+            format!("{:?}", SearchOptions::default())
+        );
+    }
+
+    #[test]
+    fn decodes_go_field_names() {
+        let args = search_args(
+            r#"{"Q":"needle","RepoIDs":[3,1],"Opts":{"EstimateDocCount":true,"Whole":true,"ShardMaxMatchCount":1,"TotalMaxMatchCount":2,"ShardRepoMaxMatchCount":3,"MaxWallTime":4,"FlushWallTime":5,"SchedulingClass":1,"MaxDocDisplayCount":6,"MaxMatchDisplayCount":7,"NumContextLines":8,"ChunkMatches":true,"UseBM25Scoring":true,"BM25AverageFileLength":9.5,"DebugScore":true}}"#,
+        );
+        assert_eq!(args.q, "needle");
+        let RepoScope::Only(ids) = &args.repo_ids else {
+            panic!("expected repo ids, got {:?}", args.repo_ids);
+        };
+        assert_eq!(
+            format!("{ids:?}"),
+            format!(
+                "{:?}",
+                [3, 1].into_iter().map(RepoId::from).collect::<RepoIds>()
+            )
+        );
+        assert_eq!(
+            format!("{:?}", args.opts),
+            format!("{:?}", SearchOptions::from(full_options()))
+        );
+    }
+
+    #[test]
+    fn null_repo_ids_search_all_repositories() {
+        assert!(matches!(
+            search_args(r#"{"Q":"x","RepoIDs":null}"#).repo_ids,
+            RepoScope::AllRepos
+        ));
+    }
+
+    #[test]
+    fn empty_repo_ids_restrict_to_no_repositories() {
+        assert!(matches!(
+            search_args(r#"{"Q":"x","RepoIDs":[]}"#).repo_ids,
+            RepoScope::Only(_)
+        ));
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        assert_eq!(search_args(r#"{"Q":"x","Extra":1}"#).q, "x");
+    }
+
+    #[test]
+    fn options_convert_to_search_options() {
+        let opts = SearchOptions::from(full_options());
+        assert_eq!(opts.estimate_doc_count, ResultKind::DocCountEstimate);
+        assert_eq!(opts.whole, WholeFile::Include);
+        assert_eq!(opts.shard_max_match_count, MatchLimit(1));
+        assert_eq!(opts.total_max_match_count, MatchLimit(2));
+        assert_eq!(opts.shard_repo_max_match_count, MatchLimit(3));
+        assert_eq!(opts.max_wall_time, NanoDuration(4));
+        assert_eq!(opts.flush_wall_time, NanoDuration(5));
+        assert_eq!(opts.scheduling_class, SchedulingClass::Batch);
+        assert_eq!(opts.max_doc_display_count, DocLimit(6));
+        assert_eq!(opts.max_match_display_count, MatchLimit(7));
+        assert_eq!(opts.num_context_lines, ContextLines(8));
+        assert_eq!(opts.match_layout, MatchLayout::Chunks);
+        assert_eq!(opts.scoring, Scoring::Bm25);
+        assert_eq!(opts.bm25_average_file_length, Bm25FileLength::Average(9.5));
+        assert_eq!(opts.debug_score, DebugScore::Record);
+    }
+
+    #[test]
+    fn default_options_convert_to_default_search_options() {
+        assert_eq!(
+            format!("{:?}", SearchOptions::from(SearchOptionsJson::default())),
+            format!("{:?}", SearchOptions::default())
+        );
+    }
+
+    #[test]
+    fn search_options_round_trip_through_json() {
+        let json = SearchOptionsJson::from(&SearchOptions::from(full_options()));
+        assert_eq!(
+            serde_json::to_value(json).unwrap(),
+            serde_json::to_value(full_options()).unwrap()
+        );
+    }
+
+    #[test]
+    fn search_options_serialize_with_go_field_names() {
+        let value = serde_json::to_value(SearchOptionsJson::default()).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "BM25AverageFileLength",
+                "ChunkMatches",
+                "DebugScore",
+                "EstimateDocCount",
+                "FlushWallTime",
+                "MaxDocDisplayCount",
+                "MaxMatchDisplayCount",
+                "MaxWallTime",
+                "NumContextLines",
+                "SchedulingClass",
+                "ShardMaxMatchCount",
+                "ShardRepoMaxMatchCount",
+                "TotalMaxMatchCount",
+                "UseBM25Scoring",
+                "Whole",
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_query_is_rejected() {
+        let err = SearchRequest::try_from(search_args("{}")).unwrap_err();
+        assert!(matches!(err, ApiError::MissingQuery), "{err:?}");
+    }
+
+    #[test]
+    fn unparsable_query_is_rejected() {
+        let err = SearchRequest::try_from(search_args(r#"{"Q":"\"abc"}"#)).unwrap_err();
+        assert!(matches!(err, ApiError::Parse(_)), "{err:?}");
+    }
+
+    #[test]
+    fn query_without_repo_ids_is_searched_as_is() {
+        let args = search_args(r#"{"Q":"needle","Opts":{"MaxWallTime":7}}"#);
+        let expected_opts = SearchOptions {
+            max_wall_time: NanoDuration(7),
+            ..Default::default()
+        };
+        let request = SearchRequest::try_from(args).unwrap();
+        assert_eq!(
+            format!("{request:?}"),
+            format!(
+                "{:?}",
+                SearchRequest::new("needle".parse().unwrap(), expected_opts)
+            )
+        );
+    }
+
+    #[test]
+    fn repo_ids_restrict_the_query_to_those_repositories() {
+        let request =
+            SearchRequest::try_from(search_args(r#"{"Q":"needle","RepoIDs":[4]}"#)).unwrap();
+        let ids: RepoIds = [RepoId::from(4)].into_iter().collect();
+        let expected = Q::And(vec!["needle".parse().unwrap(), Q::RepoIds(ids)]);
+        assert_eq!(
+            format!("{request:?}"),
+            format!(
+                "{:?}",
+                SearchRequest::new(expected, SearchOptions::default())
+            )
+        );
+    }
+
+    #[test]
+    fn list_args_decode_query_and_field() {
+        let args = ListArgs::from(
+            serde_json::from_str::<ListArgsJson>(r#"{"Q":"r:x","Opts":{"Field":2}}"#).unwrap(),
+        );
+        assert_eq!(args.q, "r:x");
+        assert_eq!(args.opts.field(), Ok(zoekt_index::RepoListField::ReposMap));
+    }
+
+    #[test]
+    fn list_args_without_options_list_full_entries() {
+        let args = ListArgs::from(serde_json::from_str::<ListArgsJson>("{}").unwrap());
+        assert_eq!(args.q, "");
+        assert_eq!(args.opts.field(), Ok(zoekt_index::RepoListField::Repos));
+    }
+}

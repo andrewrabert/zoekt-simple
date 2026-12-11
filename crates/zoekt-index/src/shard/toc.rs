@@ -394,3 +394,209 @@ impl SectionSlot<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::io::Write as _;
+
+    fn mapped(bytes: &[u8]) -> (tempfile::NamedTempFile, IndexFile) {
+        let mut temp = tempfile::NamedTempFile::new().expect("temp file");
+        temp.write_all(bytes).expect("writes");
+        let file = IndexFile::open(temp.path()).expect("maps");
+        (temp, file)
+    }
+
+    /// Writes "padding" bytes, then the table of contents and its location.
+    fn with_toc(
+        padding: &[u8],
+        toc: impl FnOnce(&mut ShardWriter<Vec<u8>>) -> io::Result<()>,
+    ) -> Vec<u8> {
+        let mut writer = ShardWriter::new(Vec::new());
+        writer.bytes(padding).expect("writes");
+        let section = writer.simple_section(toc).expect("writes");
+        section.write(&mut writer).expect("writes");
+        writer.into_inner()
+    }
+
+    fn sample_toc() -> Toc {
+        Toc {
+            metadata: SimpleSection { off: 1, sz: 2 },
+            repo_metadata: SimpleSection { off: 3, sz: 4 },
+            branch_masks: SimpleSection { off: 5, sz: 8 },
+            categories: SimpleSection { off: 7, sz: 1 },
+            ..Toc::default()
+        }
+    }
+
+    #[test]
+    fn every_tag_round_trips_through_its_name() {
+        for tag in SectionTag::ALL {
+            assert_eq!(
+                SectionTag::from_tag(tag.as_str().as_bytes()),
+                TagLookup::Known(tag)
+            );
+        }
+        assert_eq!(SectionTag::from_tag(b"futureSection"), TagLookup::Unknown);
+        assert_eq!(SectionTag::from_tag(b""), TagLookup::Unknown);
+    }
+
+    #[test]
+    fn tags_name_sections_like_go() {
+        assert_eq!(SectionTag::MetaData.as_str(), "metaData");
+        assert_eq!(SectionTag::ReposIdsBitmap.as_str(), "reposIDsBitmap");
+        assert_eq!(SectionTag::RuneDocSections.as_str(), "runeDocSections");
+    }
+
+    #[test]
+    fn section_kinds_match_go() {
+        assert_eq!(SectionTag::SymbolMap.kind(), SectionKind::CompoundLazy);
+        for tag in [
+            SectionTag::FileContents,
+            SectionTag::FileNames,
+            SectionTag::FileSections,
+            SectionTag::SymbolKindMap,
+            SectionTag::Newlines,
+            SectionTag::Postings,
+            SectionTag::NamePostings,
+        ] {
+            assert_eq!(tag.kind(), SectionKind::Compound, "{}", tag.as_str());
+        }
+        assert_eq!(SectionTag::NgramText.kind(), SectionKind::Simple);
+        assert_eq!(SectionTag::Ranks.kind(), SectionKind::Simple);
+    }
+
+    #[test]
+    fn metadata_reads_use_only_the_metadata_sections() {
+        assert_eq!(
+            SectionTag::MetaData.usage(TocSelection::Metadata),
+            SectionUse::Read
+        );
+        assert_eq!(
+            SectionTag::RepoMetaData.usage(TocSelection::Metadata),
+            SectionUse::Read
+        );
+        assert_eq!(
+            SectionTag::Postings.usage(TocSelection::Metadata),
+            SectionUse::Skip
+        );
+        assert_eq!(
+            SectionTag::Postings.usage(TocSelection::All),
+            SectionUse::Read
+        );
+    }
+
+    #[test]
+    fn tagged_toc_round_trips() {
+        let toc = sample_toc();
+        let bytes = with_toc(&[0; 16], |writer| toc.write(writer));
+        let (_temp, file) = mapped(&bytes);
+        assert_eq!(Toc::read(&file, TocSelection::All).expect("reads"), toc);
+    }
+
+    #[test]
+    fn metadata_selection_reads_only_metadata_sections() {
+        let toc = sample_toc();
+        let bytes = with_toc(&[0; 16], |writer| toc.write(writer));
+        let (_temp, file) = mapped(&bytes);
+        assert_eq!(
+            Toc::read(&file, TocSelection::Metadata).expect("reads"),
+            Toc {
+                metadata: toc.metadata,
+                repo_metadata: toc.repo_metadata,
+                ..Toc::default()
+            }
+        );
+    }
+
+    #[test]
+    fn skips_unknown_and_mistyped_tagged_sections() {
+        let bytes = with_toc(&[], |writer| {
+            writer.u32(0)?;
+            writer.string("futureSection")?;
+            writer.varint(0)?;
+            SimpleSection { off: 9, sz: 9 }.write(writer)?;
+            // A known tag with the wrong kind is skipped like an unknown one.
+            writer.string("repoMetaData")?;
+            writer.varint(1)?;
+            CompoundSection::default().write(writer)?;
+            writer.string("metaData")?;
+            writer.varint(0)?;
+            SimpleSection { off: 1, sz: 2 }.write(writer)
+        });
+        let (_temp, file) = mapped(&bytes);
+        assert_eq!(
+            Toc::read(&file, TocSelection::All).expect("reads"),
+            Toc {
+                metadata: SimpleSection { off: 1, sz: 2 },
+                ..Toc::default()
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_section_kinds() {
+        let bytes = with_toc(&[], |writer| {
+            writer.u32(0)?;
+            writer.string("futureSection")?;
+            writer.varint(7)
+        });
+        let (_temp, file) = mapped(&bytes);
+        assert!(matches!(
+            Toc::read(&file, TocSelection::All),
+            Err(LoadError::UnknownSectionKind(7))
+        ));
+    }
+
+    #[test]
+    fn reads_the_legacy_format_16_list() {
+        let bytes = with_toc(&[], |writer| {
+            writer.u32(SectionTag::LEGACY.len() as u32)?;
+            for tag in SectionTag::LEGACY {
+                match tag.kind() {
+                    SectionKind::Simple => SimpleSection { off: 1, sz: 1 }.write(writer)?,
+                    SectionKind::Compound | SectionKind::CompoundLazy => {
+                        CompoundSection::default().write(writer)?;
+                    }
+                }
+            }
+            Ok(())
+        });
+        let (_temp, file) = mapped(&bytes);
+        let toc = Toc::read(&file, TocSelection::All).expect("reads");
+        assert_eq!(toc.metadata, SimpleSection { off: 1, sz: 1 });
+        assert_eq!(toc.rune_doc_sections, SimpleSection { off: 1, sz: 1 });
+        assert_eq!(toc.categories, SimpleSection::default());
+        assert_eq!(toc.repos, SimpleSection::default());
+    }
+
+    #[test]
+    fn reads_the_legacy_format_17_list() {
+        let bytes = with_toc(&[], |writer| {
+            writer.u32(SectionTag::LEGACY_NEXT.len() as u32)?;
+            for tag in SectionTag::LEGACY_NEXT {
+                match tag.kind() {
+                    SectionKind::Simple => SimpleSection { off: 2, sz: 3 }.write(writer)?,
+                    SectionKind::Compound | SectionKind::CompoundLazy => {
+                        CompoundSection::default().write(writer)?;
+                    }
+                }
+            }
+            Ok(())
+        });
+        let (_temp, file) = mapped(&bytes);
+        let toc = Toc::read(&file, TocSelection::All).expect("reads");
+        assert_eq!(toc.repos, SimpleSection { off: 2, sz: 3 });
+    }
+
+    #[test]
+    fn rejects_other_legacy_section_counts() {
+        let bytes = with_toc(&[], |writer| writer.u32(5));
+        let (_temp, file) = mapped(&bytes);
+        assert!(matches!(
+            Toc::read(&file, TocSelection::All),
+            Err(LoadError::SectionCount { got: 5, want: 24 })
+        ));
+    }
+}

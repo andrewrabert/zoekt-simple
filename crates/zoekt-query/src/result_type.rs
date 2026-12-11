@@ -55,3 +55,56 @@ impl Display for Type {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_every_result_type_name() {
+        assert_eq!(
+            "filematch".parse::<ResultType>().unwrap(),
+            ResultType::FileMatch
+        );
+        assert_eq!(
+            "filename".parse::<ResultType>().unwrap(),
+            ResultType::FileName
+        );
+        assert_eq!("file".parse::<ResultType>().unwrap(), ResultType::FileName);
+        assert_eq!("repo".parse::<ResultType>().unwrap(), ResultType::Repo);
+    }
+
+    #[test]
+    fn rejects_unknown_result_type() {
+        let err = "Repo".parse::<ResultType>().unwrap_err();
+        assert!(matches!(err, ParseError::UnknownType { ref arg } if arg == "Repo"));
+    }
+
+    #[test]
+    fn orders_file_match_before_file_name_before_repo() {
+        assert!(ResultType::FileMatch < ResultType::FileName);
+        assert!(ResultType::FileName < ResultType::Repo);
+        assert_eq!(
+            ResultType::Repo.min(ResultType::FileMatch),
+            ResultType::FileMatch
+        );
+    }
+
+    #[test]
+    fn displays_bound_type_with_child() {
+        let typ = Type {
+            kind: ResultType::FileName,
+            child: TypeChild::Bound(Box::new("foo".parse::<Q>().unwrap())),
+        };
+        assert_eq!(typ.to_string(), r#"(type:filename substr:"foo")"#);
+    }
+
+    #[test]
+    fn displays_unbound_type_as_go_nil() {
+        let typ = Type {
+            kind: ResultType::Repo,
+            child: TypeChild::Unbound,
+        };
+        assert_eq!(typ.to_string(), "(type:repo %!s(<nil>))");
+    }
+}

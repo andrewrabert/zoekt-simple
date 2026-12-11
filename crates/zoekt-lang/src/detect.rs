@@ -101,3 +101,160 @@ impl From<Vec<&'static str>> for Detection {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn exact(name: &str) -> Detection {
+        Detection::Exact(Language::from(name.to_owned()))
+    }
+
+    #[test]
+    fn unique_extension_is_exact() {
+        assert_eq!(Detection::of("src/main.rs", b""), exact("Rust"));
+        assert_eq!(Detection::of("main.go", b"package main\n"), exact("Go"));
+    }
+
+    #[test]
+    fn known_filename_is_exact() {
+        assert_eq!(Detection::of("build/Makefile", b""), exact("Makefile"));
+        assert_eq!(
+            Detection::of("Dockerfile", b"FROM scratch\n"),
+            exact("Dockerfile")
+        );
+        assert_eq!(Detection::of("CMakeLists.txt", b""), exact("CMake"));
+    }
+
+    #[test]
+    fn empty_path_and_content_is_unknown() {
+        assert_eq!(Detection::of("", b""), Detection::Unknown);
+        assert_eq!(Detection::of("README", b""), Detection::Unknown);
+    }
+
+    #[test]
+    fn binary_extension_is_unknown() {
+        assert_eq!(
+            Detection::of("logo.png", b"#!/bin/bash\n"),
+            Detection::Unknown
+        );
+    }
+
+    #[test]
+    fn content_with_nul_byte_is_unknown() {
+        assert_eq!(
+            Detection::of("script", b"#!/bin/bash\n\0"),
+            Detection::Unknown
+        );
+    }
+
+    #[test]
+    fn nul_byte_past_sniff_window_is_not_binary() {
+        let mut content = b"#!/bin/bash\n".to_vec();
+        content.resize(BINARY_SNIFF_LENGTH, b' ');
+        content.push(0);
+        assert_eq!(Detection::of("script", &content), exact("Shell"));
+    }
+
+    #[test]
+    fn ambiguous_extension_without_content_lists_candidates() {
+        assert_eq!(
+            Detection::of("x.h", b""),
+            Detection::Ambiguous(vec![
+                Language::from("C".to_owned()),
+                Language::from("C++".to_owned()),
+                Language::from("Objective-C".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn shebang_detects_extensionless_scripts() {
+        assert_eq!(
+            Detection::of("bin/run", b"#!/usr/bin/env python3\nprint(1)\n"),
+            exact("Python")
+        );
+        assert_eq!(
+            Detection::of("bin/run", b"#!/usr/bin/perl\n"),
+            exact("Perl")
+        );
+    }
+
+    #[test]
+    fn modeline_detects_extensionless_files() {
+        assert_eq!(
+            Detection::of("notes", b"# vim: ft=ruby\nputs 1\n"),
+            exact("Ruby")
+        );
+    }
+
+    #[test]
+    fn content_heuristics_resolve_ambiguous_extension() {
+        assert_eq!(
+            Detection::of("x.h", b"#include <iostream>\nclass A {};\n"),
+            exact("C++")
+        );
+        assert_eq!(
+            Detection::of("a.cls", b"\\documentclass{article}\n"),
+            exact("TeX")
+        );
+        assert_eq!(
+            Detection::of("a.cls", b"public class A {}\n"),
+            exact("Apex")
+        );
+    }
+
+    #[test]
+    fn zoekt_overrides_ambiguous_extensions() {
+        assert_eq!(
+            Detection::of("lib.rs", b"<?xml version=\"1.0\"?>\n"),
+            exact("Rust")
+        );
+        assert_eq!(Detection::of("x.apex", b""), exact("Apex"));
+    }
+
+    #[test]
+    fn wolfram_language_is_reported_as_mathematica() {
+        assert_eq!(Detection::of("nb.wl", b""), exact("Mathematica"));
+    }
+
+    #[test]
+    fn primary_language_of_each_detection() {
+        assert_eq!(
+            Detection::Unknown.into_primary(),
+            PrimaryLanguage::Undetected
+        );
+        assert_eq!(
+            exact("Go").into_primary(),
+            PrimaryLanguage::Detected(Language::from("Go".to_owned()))
+        );
+        assert_eq!(
+            Detection::Ambiguous(vec![
+                Language::from("C".to_owned()),
+                Language::from("C++".to_owned())
+            ])
+            .into_primary(),
+            PrimaryLanguage::Detected(Language::from("C".to_owned()))
+        );
+        assert_eq!(
+            Detection::Ambiguous(vec![]).into_primary(),
+            PrimaryLanguage::Undetected
+        );
+    }
+
+    #[test]
+    fn detection_from_linguist_names() {
+        assert_eq!(Detection::from(Vec::new()), Detection::Unknown);
+        assert_eq!(
+            Detection::from(vec!["Wolfram Language"]),
+            exact("Mathematica")
+        );
+        assert_eq!(
+            Detection::from(vec!["Perl", "Raku"]),
+            Detection::Ambiguous(vec![
+                Language::from("Perl".to_owned()),
+                Language::from("Raku".to_owned())
+            ])
+        );
+    }
+}

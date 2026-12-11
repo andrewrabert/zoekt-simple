@@ -395,3 +395,279 @@ impl FromStr for ProjectType {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{FakeHost, Reply};
+
+    #[derive(Debug, clap::Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: BitbucketServerArgs,
+    }
+
+    fn args(argv: &[&str]) -> BitbucketServerArgs {
+        <Cli as clap::Parser>::try_parse_from(
+            ["bitbucket-server", "--dest", "/data"]
+                .into_iter()
+                .chain(argv.iter().copied()),
+        )
+        .expect("parses")
+        .args
+    }
+
+    const REPO: &str = r#"{
+        "slug": "widget",
+        "name": "Widget",
+        "project": {"key": "PRJ", "type": "NORMAL"},
+        "links": {
+            "clone": [
+                {"href": "ssh://git@bb.example.com:7999/prj/widget.git", "name": "ssh"},
+                {"href": "https://alice@bb.example.com/scm/prj/widget.git", "name": "http"}
+            ],
+            "self": [{"href": "https://bb.example.com/projects/PRJ/repos/widget/browse"}]
+        }
+    }"#;
+
+    fn repo(json: &str) -> BitbucketRepo {
+        serde_json::from_str(json).expect("repo json")
+    }
+
+    fn credentials() -> BitbucketCredentials {
+        BitbucketCredentials {
+            username: "alice".to_owned(),
+            password: Secret::from("pw".to_owned()),
+        }
+    }
+
+    #[test]
+    fn project_types_parse_only_upper_case_names() {
+        assert_eq!("NORMAL".parse::<ProjectType>(), Ok(ProjectType::Normal));
+        assert_eq!("PERSONAL".parse::<ProjectType>(), Ok(ProjectType::Personal));
+        assert_eq!(
+            "normal".parse::<ProjectType>(),
+            Err("type should be either NORMAL or PERSONAL".to_owned())
+        );
+        assert_eq!(ProjectType::Normal.as_str(), "NORMAL");
+        assert_eq!(ProjectType::Personal.as_str(), "PERSONAL");
+    }
+
+    #[test]
+    fn credentials_are_the_first_two_whitespace_separated_fields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("creds");
+        std::fs::write(&path, "  alice\n s3cret extra\n").expect("write");
+        let read = BitbucketCredentials::read(&path).expect("reads");
+        assert_eq!(read.username, "alice");
+        assert_eq!(read.password.expose(), "s3cret");
+    }
+
+    #[test]
+    fn credentials_without_a_password_are_invalid_data() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("creds");
+        std::fs::write(&path, "alice\n").expect("write");
+        match BitbucketCredentials::read(&path) {
+            Err(BitbucketServerError::ReadCredentials(error)) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+                assert_eq!(
+                    error.to_string(),
+                    format!("{}: expected a username and a password", path.display())
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_credentials_file_is_a_read_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        match BitbucketCredentials::read(&dir.path().join("absent")) {
+            Err(BitbucketServerError::ReadCredentials(error)) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::NotFound)
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_a_repository_page() {
+        let page: BitbucketPage = serde_json::from_str(&format!(
+            r#"{{"size":1,"limit":1000,"isLastPage":true,"values":[{REPO}],"start":0}}"#
+        ))
+        .expect("page");
+        assert_eq!(page.values.len(), 1);
+        let parsed = &page.values[0];
+        assert_eq!(parsed.slug, "widget");
+        assert_eq!(parsed.project.key, "PRJ");
+        assert_eq!(parsed.project.kind, "NORMAL");
+        assert_eq!(parsed.links.clone.len(), 2);
+        let empty: BitbucketPage = serde_json::from_str("{}").expect("page");
+        assert!(empty.values.is_empty());
+    }
+
+    #[test]
+    fn https_clone_url_inserts_the_password_after_the_user() {
+        assert_eq!(
+            repo(REPO).https_clone_url(&Secret::from("pw".to_owned())),
+            HttpCloneLink::Found(CloneUrl::from(
+                "https://alice:pw@bb.example.com/scm/prj/widget.git".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn https_clone_url_uses_the_last_http_link_and_needs_a_user() {
+        let pw = Secret::from("pw".to_owned());
+        let two = REPO.replace(
+            r#"{"href": "ssh://git@bb.example.com:7999/prj/widget.git", "name": "ssh"}"#,
+            r#"{"href": "https://bob@first.example.com/x.git", "name": "http"}"#,
+        );
+        assert_eq!(
+            repo(&two).https_clone_url(&pw),
+            HttpCloneLink::Found(CloneUrl::from(
+                "https://alice:pw@bb.example.com/scm/prj/widget.git".to_owned()
+            ))
+        );
+        let userless = REPO.replace("alice@", "");
+        assert_eq!(repo(&userless).https_clone_url(&pw), HttpCloneLink::Missing);
+        let ssh_only = REPO.replace(r#""name": "http""#, r#""name": "https""#);
+        assert_eq!(repo(&ssh_only).https_clone_url(&pw), HttpCloneLink::Missing);
+    }
+
+    #[test]
+    fn https_clone_url_keeps_only_the_first_two_at_separated_parts() {
+        let odd = REPO.replace("alice@bb.example.com", "alice@bb@example.com");
+        assert_eq!(
+            repo(&odd).https_clone_url(&Secret::from("pw".to_owned())),
+            HttpCloneLink::Found(CloneUrl::from("https://alice:pw@bb".to_owned()))
+        );
+    }
+
+    #[test]
+    fn settings_name_the_repo_by_host_project_and_slug() {
+        let mut want = GitSettings::default();
+        want.set("zoekt.name", "bb.example.com:8443/PRJ/widget".to_owned());
+        want.set(
+            "zoekt.web-url",
+            "https://bb.example.com/projects/PRJ/repos/widget/browse".to_owned(),
+        );
+        want.set("zoekt.web-url-type", "bitbucket-server".to_owned());
+        assert_eq!(repo(REPO).settings("bb.example.com:8443"), want);
+    }
+
+    #[test]
+    fn settings_without_self_link_have_an_empty_web_url() {
+        let selfless = repo(r#"{"slug":"w","project":{"key":"K"},"links":{"clone":[]}}"#);
+        let mut want = GitSettings::default();
+        want.set("zoekt.name", "h/K/w".to_owned());
+        want.set("zoekt.web-url", String::new());
+        want.set("zoekt.web-url-type", "bitbucket-server".to_owned());
+        assert_eq!(selfless.settings("h"), want);
+    }
+
+    #[test]
+    fn client_api_lives_under_rest_at_the_root() {
+        let root: zoekt_index::GoUrl = "https://bb.example.com/some/path".parse().expect("url");
+        let client =
+            BitbucketClient::new(&root, credentials(), TlsVerification::Verify).expect("client");
+        assert_eq!(client.api_base.to_string(), "https://bb.example.com/rest");
+    }
+
+    #[test]
+    fn credential_file_defaults_to_the_working_directory() {
+        assert_eq!(
+            args(&[]).credentials,
+            PathBuf::from(".bitbucket-credentials")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_requires_a_url() {
+        for argv in [&[][..], &["--url", ""]] {
+            let result = args(argv).run().await;
+            assert!(
+                matches!(result, Err(BitbucketServerError::MissingUrl)),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn run_rejects_an_unparseable_url() {
+        let result = args(&["--url", "://bad"]).run().await;
+        assert!(
+            matches!(result, Err(BitbucketServerError::Url(_))),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn pages_by_start_offset_until_an_empty_page() {
+        let host = FakeHost::start(vec![
+            (
+                "/rest/api/1.0/projects/PRJ/repos?limit=1000&start=0",
+                Reply::ok(&format!(r#"{{"values":[{REPO}]}}"#)),
+            ),
+            (
+                "/rest/api/1.0/projects/PRJ/repos?limit=1000&start=1000",
+                Reply::ok(&format!(r#"{{"values":[{REPO},{REPO}]}}"#)),
+            ),
+            (
+                "/rest/api/1.0/projects/PRJ/repos?limit=1000&start=2000",
+                Reply::ok(r#"{"values":[]}"#),
+            ),
+        ])
+        .await;
+        let root: zoekt_index::GoUrl = host.base.parse().expect("url");
+        let client =
+            BitbucketClient::new(&root, credentials(), TlsVerification::Skip).expect("client");
+        let repos = client
+            .repos(&ProjectScope::Key("PRJ".to_owned()))
+            .await
+            .expect("repos");
+        assert_eq!(repos.len(), 3);
+        assert_eq!(host.targets().len(), 3);
+        assert_eq!(host.header(0, "authorization"), "Basic YWxpY2U6cHc=");
+        assert_eq!(host.header(0, "user-agent"), USER_AGENT);
+    }
+
+    #[tokio::test]
+    async fn lists_every_repository_without_a_project() {
+        let host = FakeHost::start(vec![(
+            "/rest/api/1.0/repos?limit=1000&start=0",
+            Reply::ok(r#"{"values":[]}"#),
+        )])
+        .await;
+        let root: zoekt_index::GoUrl = host.base.parse().expect("url");
+        let client =
+            BitbucketClient::new(&root, credentials(), TlsVerification::Verify).expect("client");
+        assert!(
+            client
+                .repos(&ProjectScope::All)
+                .await
+                .expect("repos")
+                .is_empty()
+        );
+        assert_eq!(host.targets(), ["/rest/api/1.0/repos?limit=1000&start=0"]);
+    }
+
+    #[tokio::test]
+    async fn redirect_or_error_status_is_reported() {
+        let host = FakeHost::start(Vec::new()).await;
+        let root: zoekt_index::GoUrl = host.base.parse().expect("url");
+        let client =
+            BitbucketClient::new(&root, credentials(), TlsVerification::Verify).expect("client");
+        match client.repos(&ProjectScope::All).await {
+            Err(BitbucketServerError::Status { url, status }) => {
+                assert_eq!(
+                    url,
+                    format!("{}/rest/api/1.0/repos?limit=1000&start=0", host.base)
+                );
+                assert_eq!(status, reqwest::StatusCode::NOT_FOUND);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
